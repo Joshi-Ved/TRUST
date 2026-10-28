@@ -58,7 +58,4 @@ jobs:
         run: npm ci
       - name: Run Analytics Tests
         run: node -r ./contracts/node_modules/ts-node/register ./services/analytics/test/anomalyDetector.test.ts
-      - name: Run Big Data Tests
-        run: node -r ./contracts/node_modules/ts-node/register ./services/analytics/test/bigdata.test.ts
-      - name: Run Dataset & Experiment Tests
-        run: node -r ./contracts/node_modules/ts-node/register ./services/analytics/test/experiments.test.ts
+

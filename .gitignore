@@ -36,6 +36,13 @@ AGENTS.md
 # Big Data Analytics Suite
 *bigdata*
 *big_data*
+aim1*
+aim2*
+aim3*
+*pagerank*
+*cure*
+*canopy*
+*impala*
 frontend/app/bigdata/
 frontend/app/api/bigdata/
 frontend/components/bigdata/
@@ -52,4 +59,5 @@ big_data_analytics/
 __pycache__/
 *.py[cod]
 *$py.class
+
 

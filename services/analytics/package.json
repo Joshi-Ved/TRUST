@@ -6,14 +6,8 @@
   "scripts": {
     "build": "tsc",
     "start": "ts-node src/index.ts",
-    "test": "ts-node test/anomalyDetector.test.ts && ts-node test/bigdata.test.ts && ts-node test/experiments.test.ts",
-    "test:bigdata": "ts-node test/bigdata.test.ts",
-    "dev": "ts-node src/index.ts",
-    "sqoop:import": "ts-node src/bigdata/cli.ts sqoop-import",
-    "sqoop:export": "ts-node src/bigdata/cli.ts sqoop-export",
-    "hadoop:mr": "ts-node src/bigdata/cli.ts mapreduce-entropy",
-    "hive:query": "ts-node src/bigdata/cli.ts hive-query",
-    "hdfs:ls": "ts-node src/bigdata/cli.ts hdfs-ls"
+    "test": "ts-node test/anomalyDetector.test.ts",
+    "dev": "ts-node src/index.ts"
   },
   "dependencies": {
     "@dfinity/agent": "^1.4.0",

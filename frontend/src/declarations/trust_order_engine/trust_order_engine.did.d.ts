@@ -85,6 +85,10 @@ export interface _SERVICE {
     [string, string, bigint, string],
     { Ok: SettlementSignatureResponse } | { Err: string }
   >;
+  get_evm_signer_address: ActorMethod<[], { Ok: string } | { Err: string }>;
+  set_operator: ActorMethod<[Principal], { Ok: null } | { Err: string }>;
+  upsert_influencer: ActorMethod<[string, string, string, bigint, bigint, number, number], { Ok: boolean } | { Err: string }>;
+  update_influencer_metrics: ActorMethod<[string, bigint, number, number], { Ok: boolean } | { Err: string }>;
   get_order: ActorMethod<[string], [] | [Order]>;
   list_orders: ActorMethod<[], Array<Order>>;
   list_influencers: ActorMethod<[], Array<InfluencerProfile>>;

@@ -1,77 +1,80 @@
 import { analyzeInfluencerMetrics, RawEngagementData } from "./anomalyDetector";
-import { syncMetricsToCanister } from "./canisterSync";
 
-// Sample test dataset to demonstrate runner pipeline
-const SAMPLE_RUNNER_DATA: Record<string, { address: string; data: RawEngagementData }> = {
-  "@satoshi_vibes": {
-    address: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
-    data: {
-      followers: 245000,
-      posts: [
-        {
-          views: 68500,
-          likes: 3120,
-          reposts: 480,
-          comments: [
-            { text: "Great analysis on the escrow mechanism!" },
-            { text: "Love the hybrid EVM and ICP architecture." },
-            { text: "Very informative thread, thanks for breaking it down." },
-          ],
-        },
-      ],
-    },
-  },
-  "@bot_inflated_hub": {
-    address: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
-    data: {
-      followers: 500000,
-      posts: [
-        {
-          views: 12000,
-          likes: 9500, // suspicious > 70% like ratio
-          reposts: 11000, // more reposts than likes
-          comments: [
-            { text: "dm for promo", isSuspectedBot: true },
-            { text: "telegram group link in bio", isSuspectedBot: true },
-            { text: "crypto promo dm", isSuspectedBot: true },
-          ],
-        },
-      ],
-    },
-  },
-};
+/**
+ * TRUST analytics runner. Pulls live engagement data for every registered creator from the app
+ * (GET /api/analytics/feed), scores authenticity, and reports the result back (POST /api/analytics/metrics).
+ * The app stores it for advertiser discovery and pushes it to the ICP canister registry.
+ *
+ * Env: TRUST_API_URL (default http://localhost:3000), ANALYTICS_API_KEY, ANALYTICS_INTERVAL_MIN (loop; unset = run once).
+ */
+
+interface FeedCreator {
+  handle: string;
+  platform: string;
+  evmAddress: string;
+  followers: number;
+  posts: RawEngagementData["posts"];
+  error?: string;
+}
+
+const apiUrl = () => (process.env.TRUST_API_URL || "http://localhost:3000").replace(/\/$/, "");
+const headers = () => ({
+  "Content-Type": "application/json",
+  ...(process.env.ANALYTICS_API_KEY ? { "x-analytics-key": process.env.ANALYTICS_API_KEY } : {}),
+});
 
 export async function runAnalyticsPipeline() {
   console.log("==================================================================");
-  console.log("TRUST Protocol - Anomaly Detection & Metric Sync Runner");
+  console.log("TRUST Protocol - Authenticity Analytics Run");
   console.log("==================================================================");
 
-  const canisterId = process.env.NEXT_PUBLIC_TRUST_CANISTER_ID || "rrkah-fqaaa-aaaaa-aaaaq-cai";
-  const host = process.env.NEXT_PUBLIC_IC_HOST || "http://127.0.0.1:4943";
+  const feedRes = await fetch(`${apiUrl()}/api/analytics/feed`, { headers: headers() });
+  if (!feedRes.ok) throw new Error(`Feed request failed: HTTP ${feedRes.status} ${await feedRes.text()}`);
+  const { creators } = (await feedRes.json()) as { creators: FeedCreator[] };
+  console.log(`Fetched ${creators.length} registered creator(s) from ${apiUrl()}`);
 
-  for (const [handle, record] of Object.entries(SAMPLE_RUNNER_DATA)) {
-    console.log(`\n[Analyzing] Creator: ${handle} (EVM: ${record.address})`);
-    const metrics = analyzeInfluencerMetrics(handle, record.data);
-
+  let reported = 0;
+  for (const c of creators) {
+    console.log(`\n[Analyzing] ${c.handle} (${c.platform}, wallet ${c.evmAddress})`);
+    if (c.error || c.posts.length === 0) {
+      console.warn(`  [Skipped] ${c.error ?? "no recent posts with public view counts"}`);
+      continue;
+    }
+    const metrics = analyzeInfluencerMetrics(c.handle, { followers: c.followers, posts: c.posts });
     console.log(`  - Followers: ${metrics.followerCount.toLocaleString()}`);
     console.log(`  - Average Engagement Rate: ${metrics.averageEngagementRate}%`);
     console.log(`  - Authenticity Score: ${metrics.authenticityScore}/100`);
     console.log(`  - Bot Risk: ${metrics.botRiskPercent}%`);
-    console.log(`  - Comment Shannon Entropy: ${metrics.commentEntropy}`);
     console.log(`  - Projected ROMI: ${metrics.projectedRomiMultiplier}x`);
 
-    console.log(`  -> Syncing result to ICP canister (${canisterId})...`);
-    const syncRes = await syncMetricsToCanister(record.address, metrics, canisterId, host);
-    if (syncRes.success) {
-      console.log(`  [OK] Successfully synchronized on-chain metrics.`);
-    } else {
-      console.warn(`  [Notice] Canister sync warning: ${syncRes.error}`);
+    const avgViews = Math.round(c.posts.reduce((a, p) => a + p.views, 0) / c.posts.length);
+    const res = await fetch(`${apiUrl()}/api/analytics/metrics`, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ evmAddress: c.evmAddress, followers: c.followers, avgViews, analysis: metrics }),
+    });
+    if (!res.ok) {
+      console.warn(`  [Notice] App rejected the metrics: HTTP ${res.status} ${await res.text()}`);
+      continue;
     }
+    const stored = await res.json();
+    reported++;
+    console.log(`  [OK] Stored.${stored.canisterSync ? (stored.canisterSync.ok ? " Synced to ICP canister." : ` Canister sync failed: ${stored.canisterSync.error}`) : ""}`);
   }
 
-  console.log("\n[Completed] Analytics pipeline run completed successfully.\n");
+  console.log(`\n[Completed] ${reported}/${creators.length} creator(s) updated.\n`);
+}
+
+async function main() {
+  const everyMin = Number(process.env.ANALYTICS_INTERVAL_MIN);
+  const once = async () => runAnalyticsPipeline().catch((e) => console.error(`[Analytics] run failed: ${e?.message || e}`));
+  await once();
+  if (everyMin > 0) {
+    console.log(`Scheduler: re-running every ${everyMin} minute(s).`);
+    setInterval(once, everyMin * 60_000);
+  }
 }
 
 if (require.main === module) {
-  runAnalyticsPipeline().catch(console.error);
+  main();
 }

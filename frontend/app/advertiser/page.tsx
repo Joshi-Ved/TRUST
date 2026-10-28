@@ -43,9 +43,21 @@ import type { AuditReport as Report } from "@/lib/audit/types";
 import { useWallet } from "@/components/web3/WalletProvider";
 import { useOrders } from "@/lib/orders";
 import { useInfluencers } from "@/lib/influencers";
-import { approveUsdc, depositToEscrow, claimRefund, errMessage, toRawUsdc, CHAIN } from "@/lib/chain";
+import { approveUsdc, depositToEscrow, claimRefund, errMessage, toRawUsdc, CHAIN, ensureChain } from "@/lib/chain";
 import { ThreeDCard } from "@/components/ui/ThreeDCard";
 import { LaserBeamBorder } from "@/components/ui/LaserBeamBorder";
+
+const STATUS_LABEL: Record<string, string> = {
+  Created: "Locking",
+  PaymentVerified: "Funded",
+  Accepted: "Working",
+  Rejected: "Declined",
+  ProofSubmitted: "Posted",
+  Approved: "Verified",
+  Settled: "Released",
+  Disputed: "Disputed",
+  Refunded: "Refunded",
+};
 
 export default function AdvertiserPortal() {
   const { influencers, remove: removeInfluencer } = useInfluencers();
@@ -137,6 +149,37 @@ export default function AdvertiserPortal() {
     setTxSuccessMessage(null);
   };
 
+  const [isGeneratingBrief, setIsGeneratingBrief] = useState(false);
+
+  const handleAiAutoBrief = async () => {
+    setIsGeneratingBrief(true);
+    try {
+      const res = await fetch("/api/ai/smart-brief", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          topic: brief.productName || "Autoencoder Web3 Escrow",
+          creatorHandle: selectedInfluencer?.handle || "",
+          platform: selectedInfluencer?.platform || "YouTube",
+        }),
+      });
+      const data = await res.json();
+      if (data.brief) {
+        setBrief({
+          productName: data.brief.productName,
+          keyMessage: data.brief.keyMessage,
+          link: data.brief.link || "",
+          mention: data.brief.mention || "",
+        });
+        if (data.brief.suggestedViews && !targetViews) {
+          setTargetViews(String(data.brief.suggestedViews));
+        }
+      }
+    } catch {} finally {
+      setIsGeneratingBrief(false);
+    }
+  };
+
   const handleNextFundingStep = async () => {
     setTxError(null);
     setIsTransacting(true);
@@ -151,58 +194,70 @@ export default function AdvertiserPortal() {
       }
       if (!s) throw new Error("Connect your wallet first");
 
+      // Auto switch chain if wallet is on Sepolia while app is on Localhost
+      if (typeof window !== "undefined" && (window as any).ethereum) {
+        try {
+          await ensureChain();
+        } catch {
+          if (CHAIN.chainId === 31337) {
+            s = await connectDevAccount("account-0");
+          }
+        }
+      }
+      if (!s) throw new Error("Wallet not ready");
+
       const myAddr = await s.getAddress();
       if (selectedInfluencer && myAddr.toLowerCase() === selectedInfluencer.evmAddress.toLowerCase()) {
-        throw new Error("Self-dealing prohibited: Your connected wallet is the same as the creator's payout wallet. To deposit as an advertiser on the same device, switch to Account #0.");
+        throw new Error("Self-dealing prohibited: Your connected wallet is the same as creator. Switch to Account #0.");
       }
 
       const raw = toRawUsdc(depositAmount || "0");
       if (raw <= BigInt(0)) throw new Error("Enter an amount greater than 0");
       const target = Math.floor(Number(targetViews));
-      if (!(target > 0)) throw new Error("Enter the number of views the post must reach before payment");
+      if (!(target > 0)) throw new Error("Enter target reach views");
       if (!brief.productName.trim() || !brief.keyMessage.trim()) {
-        throw new Error("Fill in the campaign brief: what you're promoting and what the post must say");
+        throw new Error("Fill in the campaign brief or click 'AI Auto-Brief'");
       }
 
-      if (fundStep === 1) {
-        // Step 1: real ERC-20 approve for the escrow contract
-        setLastApproveTx(await approveUsdc(s, raw));
-        setFundStep(2);
-      } else if (fundStep === 2) {
-        // Step 2: real depositFunds() into TrustEscrow
-        const orderId = `ord_${Date.now().toString(36)}`; // <= 31 chars so it fits bytes32
-        const hash = await depositToEscrow(s, orderId, selectedInfluencer!.evmAddress, raw);
-        setPendingOrderId(orderId);
-        setTxSuccessHash(hash);
-        setFundStep(3);
-        refreshBalance();
-      } else if (fundStep === 3) {
-        // Step 3: register the funded order
-        const newOrder: Order = {
-          orderId: pendingOrderId,
-          evmTxHash: txSuccessHash || "",
-          advertiserAddress: (address || (await s.getAddress())).toLowerCase(),
-          influencerAddress: selectedInfluencer!.evmAddress.toLowerCase(),
-          amountUsdcRaw: Number(raw),
-          status: { type: "PaymentVerified" },
-          createdAt: Date.now(),
-          nonce: 0,
-          onChain: true,
-          campaign: {
-            hashtag: CAMPAIGN_HASHTAG,
-            targetViews: target,
-            brief: {
-              productName: brief.productName.trim(),
-              keyMessage: brief.keyMessage.trim(),
-              link: brief.link.trim() || undefined,
-              mention: brief.mention.trim().replace(/^@/, "") || undefined,
-            },
+      // Stage 1: Approve allowance
+      setFundStep(1);
+      const approveTx = await approveUsdc(s, raw);
+      if (approveTx) setLastApproveTx(approveTx);
+
+      // Stage 2: Deposit into escrow contract
+      setFundStep(2);
+      const orderId = `ord_${Date.now().toString(36)}`;
+      const hash = await depositToEscrow(s, orderId, selectedInfluencer!.evmAddress, raw);
+
+      setPendingOrderId(orderId);
+      setTxSuccessHash(hash);
+
+      const newOrder: Order = {
+        orderId,
+        evmTxHash: hash || "",
+        advertiserAddress: (address || (await s.getAddress())).toLowerCase(),
+        influencerAddress: selectedInfluencer!.evmAddress.toLowerCase(),
+        amountUsdcRaw: Number(raw),
+        status: { type: "PaymentVerified" },
+        createdAt: Date.now(),
+        nonce: 0,
+        onChain: true,
+        campaign: {
+          hashtag: CAMPAIGN_HASHTAG,
+          targetViews: target,
+          brief: {
+            productName: brief.productName.trim(),
+            keyMessage: brief.keyMessage.trim(),
+            link: brief.link.trim() || undefined,
+            mention: brief.mention.trim().replace(/^@/, "") || undefined,
           },
-        };
-        setOrders((prev) => [newOrder, ...prev]);
-        setIsFundModalOpen(false);
-        setTxSuccessMessage(`Escrow vault created successfully with Order ID: ${pendingOrderId}`);
-      }
+        },
+      };
+
+      setOrders((prev) => [newOrder, ...prev]);
+      setFundStep(3);
+      refreshBalance();
+      setTxSuccessMessage(`Escrow vault created & funded: ${orderId}`);
     } catch (e) {
       setTxError(errMessage(e));
     } finally {
@@ -254,7 +309,11 @@ export default function AdvertiserPortal() {
       if (!res.ok) throw new Error(data.error || "Verification failed");
       if (data.report) setAuditResults((prev) => ({ ...prev, [orderId]: data.report }));
       await reloadOrders();
-      if (data.verification?.passed) setTxSuccessMessage(`${orderId}: ${data.verification.summary}`);
+      if (data.verification?.passed) {
+        setTxSuccessMessage(`${orderId}: ${data.verification.summary}`);
+      } else if (data.verification?.summary) {
+        setVerifyError((prev) => ({ ...prev, [orderId]: data.verification.summary }));
+      }
     } catch (err: any) {
       setVerifyError((prev) => ({ ...prev, [orderId]: err.message }));
     } finally {
@@ -286,58 +345,22 @@ export default function AdvertiserPortal() {
       <Navbar />
 
       <main className="max-w-[1400px] w-full mx-auto px-6 py-10 space-y-10 flex-1">
-        {/* Bento Grid: Institutional High-Density Metrics with 3D Tilt */}
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <ThreeDCard>
-            <div className="glass-panel p-6 rounded-xl border border-white/10 relative overflow-hidden group">
-              <div className="text-[11px] uppercase font-mono tracking-wider text-gray-400 mb-2">
-                ACTIVE ESCROW LIQUIDITY
-              </div>
-              <div className="text-3xl font-extrabold font-mono text-white tracking-tight tabular-nums">
-                $148,250.00 <span className="text-sm font-normal text-cyan-400">USDC</span>
-              </div>
-              <div className="flex items-center gap-2 mt-4 text-xs font-mono">
-                <span className="px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 flex items-center gap-1 font-medium">
-                  <ArrowUpRight className="h-3 w-3" /> +14.2% this week
-                </span>
-                <span className="text-gray-500">· 100% On-Chain Protected</span>
-              </div>
-            </div>
-          </ThreeDCard>
+        <header className="space-y-1">
+          <h1 className="text-2xl font-semibold text-white">Advertiser</h1>
+          <p className="text-sm text-gray-300">Lock payment for a creator, then release it once their post proves the agreed reach.</p>
+        </header>
 
-          <ThreeDCard>
-            <div className="glass-panel p-6 rounded-xl border border-white/10 relative overflow-hidden group">
-              <div className="text-[11px] uppercase font-mono tracking-wider text-gray-400 mb-2">
-                CRAWLER & COMPLIANCE VERIFICATION
-              </div>
-              <div className="text-3xl font-extrabold font-mono text-emerald-400 tracking-tight tabular-nums">
-                98.4% <span className="text-sm font-normal text-gray-400">Accuracy</span>
-              </div>
-              <div className="flex items-center gap-2 mt-4 text-xs font-mono">
-                <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 font-medium">
-                  <Zap className="h-3 w-3" /> Real-time public audit
-                </span>
-                <span className="text-gray-500">· Zero Manipulation</span>
-              </div>
+        <section aria-label="Your campaigns" className="grid grid-cols-3 gap-px rounded-2xl overflow-hidden bg-white/10 border border-white/10">
+          {[
+            { label: "Held in escrow", value: formatUsdc(orders.filter((o) => !["Approved", "Settled", "Refunded"].includes(o.status.type)).reduce((a, o) => a + o.amountUsdcRaw, 0)) },
+            { label: "Awaiting verification", value: String(orders.filter((o) => ["PaymentVerified", "Accepted", "ProofSubmitted"].includes(o.status.type)).length) },
+            { label: "Released", value: formatUsdc(orders.filter((o) => ["Approved", "Settled"].includes(o.status.type)).reduce((a, o) => a + o.amountUsdcRaw, 0)) },
+          ].map((k) => (
+            <div key={k.label} className="bg-[#14161c] p-5">
+              <div className="text-sm text-gray-400">{k.label}</div>
+              <div className="mt-1 text-2xl font-semibold text-white tabular-nums">{k.value}</div>
             </div>
-          </ThreeDCard>
-
-          <ThreeDCard>
-            <div className="glass-panel p-6 rounded-xl border border-white/10 relative overflow-hidden group">
-              <div className="text-[11px] uppercase font-mono tracking-wider text-gray-400 mb-2">
-                PORTFOLIO ROMI MULTIPLIER
-              </div>
-              <div className="text-3xl font-extrabold font-mono text-cyan-300 tracking-tight tabular-nums">
-                3.85x <span className="text-sm font-normal text-gray-400">Return</span>
-              </div>
-              <div className="flex items-center gap-2 mt-4 text-xs font-mono">
-                <span className="px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 flex items-center gap-1 font-medium">
-                  <ShieldCheck className="h-3 w-3" /> t-ECDSA Guarantee
-                </span>
-                <span className="text-gray-500">· Non-Custodial</span>
-              </div>
-            </div>
-          </ThreeDCard>
+          ))}
         </section>
 
         {txSuccessMessage && (
@@ -368,7 +391,7 @@ export default function AdvertiserPortal() {
         <section>
           <AnalyticsVisualizer
             handle={inspectingInfluencer.handle}
-            authenticityScore={100 - inspectingInfluencer.botScorePct * 8}
+            authenticityScore={inspectingInfluencer.verified?.authenticityScore ?? 100 - inspectingInfluencer.botScorePct * 8}
             botRiskPercent={inspectingInfluencer.botScorePct}
             romiMultiplier={3.8}
           />
@@ -378,19 +401,18 @@ export default function AdvertiserPortal() {
         <section className="space-y-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
-              <div className="text-[11px] uppercase font-mono tracking-wider text-cyan-400">DISCOVERY & CONTRACTING</div>
               <h2 className="text-xl font-bold text-white tracking-tight flex items-center gap-2">
                 <Users className="h-5 w-5 text-cyan-400" />
-                Verified Influencer Registry
+                Creators
               </h2>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
               <div className="relative">
-                <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
+                <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                 <input
                   type="text"
-                  placeholder="Filter by creator or platform..."
+                  placeholder="Search creators"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="pl-9 pr-4 py-2 rounded-lg bg-white/[0.04] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 w-64 font-sans"
@@ -414,114 +436,96 @@ export default function AdvertiserPortal() {
                 className="px-3.5 py-2 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-mono flex items-center gap-1.5 hover:bg-cyan-500/20 transition-all"
               >
                 <UserPlus className="h-3.5 w-3.5" />
-                Creators join here
+                Creator sign-up
               </Link>
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
             {filteredInfluencers.map((inf) => {
-              const trustScore = 100 - inf.botScorePct * 8;
+              const trustScore = inf.verified?.authenticityScore ?? 100 - inf.botScorePct * 8;
               const isInspecting = inspectingInfluencer.handle === inf.handle;
 
               return (
-                <ThreeDCard key={`${inf.platform}:${inf.handle}`}>
-                  <div
-                    onClick={() => setInspectingInfluencer(inf)}
-                    className={`glass-panel p-5 rounded-xl border transition-all cursor-pointer h-full flex flex-col justify-between ${
-                      isInspecting
-                        ? "border-cyan-500/50 shadow-[0_0_20px_rgba(6,182,212,0.15)] bg-cyan-500/[0.03]"
-                        : "border-white/10 hover:border-white/20"
-                    }`}
-                  >
+                <div
+                  key={`${inf.platform}:${inf.handle}`}
+                  onClick={() => setInspectingInfluencer(inf)}
+                  className={`rounded-xl border p-5 cursor-pointer flex flex-col justify-between gap-4 bg-[#14161c] transition-colors ${
+                    isInspecting ? "border-cyan-500/60" : "border-white/10 hover:border-white/25"
+                  }`}
+                >
+                  <div className="space-y-4">
                     <div>
-                      <div className="flex items-start justify-between">
-                        <div>
-                          <h3 className="font-semibold text-white tracking-tight flex items-center gap-1.5">
-                            {inf.handle}
-                            <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400" />
-                          </h3>
-                          <span className="text-[11px] font-mono text-gray-400">
-                            {inf.platform}
-                            {inf.registered && (
-                              <a
-                                href={inf.registered.profileUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                className="ml-2 text-emerald-400 hover:underline"
-                                title={`Stats measured from ${inf.registered.postsSampled} recent posts on ${new Date(inf.registered.scannedAt).toLocaleString()}`}
-                              >
-                                scanned
-                              </a>
-                            )}
+                      <h3 className="font-semibold text-white">{inf.handle}</h3>
+                      <p className="text-sm text-gray-400">
+                        {inf.platform}
+                        {inf.verified && (
+                          <span
+                            className="ml-2 text-emerald-400"
+                            title={`Measured ${new Date(inf.verified.at).toLocaleString()}${inf.verified.source === "icp-canister" ? ", read from the ICP canister" : ""}`}
+                          >
+                            Verified
                           </span>
-                        </div>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/[0.05] border border-white/10 text-gray-400">
-                          {formatAddress(inf.evmAddress)}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3 p-3 bg-white/[0.02] rounded-lg border border-white/[0.06] text-xs font-mono my-4">
-                        <div>
-                          <div className="text-[9px] uppercase tracking-wider text-gray-500">TRUST SCORE</div>
-                          <div className="text-sm font-bold text-cyan-400 tabular-nums flex items-center gap-1.5 mt-0.5">
-                            <span className="h-2 w-2 rounded-full bg-cyan-400 animate-pulse" />
-                            {trustScore}%
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[9px] uppercase tracking-wider text-gray-500">ENGAGEMENT</div>
-                          <div className="text-sm font-bold text-white tabular-nums mt-0.5">
-                            {(inf.engagementRateBps / 100).toFixed(2)}%
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[9px] uppercase tracking-wider text-gray-500">AUDIENCE</div>
-                          <div className="text-xs font-semibold text-gray-300 tabular-nums mt-0.5">
-                            {inf.followers ? inf.followers.toLocaleString("en-US") : "not public"}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[9px] uppercase tracking-wider text-gray-500">AVG VIEWS</div>
-                          <div className="text-xs font-semibold text-gray-300 tabular-nums mt-0.5">
-                            {inf.avgViews.toLocaleString("en-US")}
-                          </div>
-                        </div>
-                      </div>
+                        )}
+                        {!inf.verified && inf.registered && (
+                          <a
+                            href={inf.registered.profileUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="ml-2 text-cyan-400 hover:underline"
+                          >
+                            Profile
+                          </a>
+                        )}
+                      </p>
                     </div>
-
-                    <div className="pt-3 border-t border-white/[0.08] flex items-center justify-between">
-                      <div className="text-xs font-mono">
-                        <span className="text-gray-500 text-[10px] block">STANDARD RATE</span>
-                        <span className="font-bold text-white tabular-nums">$1,500 USDC</span>
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+                      <div>
+                        <dt className="text-gray-400">Authenticity</dt>
+                        <dd className="text-white font-medium tabular-nums">{trustScore}%</dd>
                       </div>
+                      <div>
+                        <dt className="text-gray-400">Engagement</dt>
+                        <dd className="text-white font-medium tabular-nums">{(inf.engagementRateBps / 100).toFixed(2)}%</dd>
+                      </div>
+                      <div>
+                        <dt className="text-gray-400">Followers</dt>
+                        <dd className="text-white font-medium tabular-nums">{inf.followers ? inf.followers.toLocaleString("en-US") : "Not public"}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-gray-400">Typical views</dt>
+                        <dd className="text-white font-medium tabular-nums">{inf.avgViews.toLocaleString("en-US")}</dd>
+                      </div>
+                    </dl>
+                  </div>
 
-                      {inf.registered && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (window.confirm(`Remove ${inf.handle} from the registry?`)) removeInfluencer(inf);
-                          }}
-                          title="Remove from registry"
-                          className="text-gray-500 hover:text-rose-400 transition-colors"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-
+                  <div className="flex items-center justify-between gap-2">
+                    {inf.registered ? (
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleOpenFundModal(inf);
+                          if (window.confirm(`Remove ${inf.handle} from the list?`)) removeInfluencer(inf);
                         }}
-                        className="px-3.5 py-1.5 rounded-lg bg-cyan-500 text-gray-950 font-semibold text-xs tracking-wide hover:bg-cyan-400 hover:shadow-[0_0_15px_rgba(6,182,212,0.4)] transition-all font-mono"
+                        aria-label={`Remove ${inf.handle}`}
+                        className="text-gray-400 hover:text-rose-400"
                       >
-                        Lock Escrow
+                        <Trash2 className="h-4 w-4" />
                       </button>
-                    </div>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenFundModal(inf);
+                      }}
+                      className="px-4 py-2 rounded-lg bg-cyan-500 text-gray-950 font-medium hover:bg-cyan-400 transition-colors"
+                    >
+                      Hire
+                    </button>
                   </div>
-                </ThreeDCard>
+                </div>
               );
             })}
           </div>
@@ -531,12 +535,9 @@ export default function AdvertiserPortal() {
         <section className="space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <div className="text-[11px] uppercase font-mono tracking-wider text-emerald-400">
-                ACTIVE ESCROW CONTRACTS
-              </div>
               <h2 className="text-xl font-bold text-white tracking-tight flex items-center gap-2">
                 <FileCheck className="h-5 w-5 text-emerald-400" />
-                Campaign Deliverables & Settlement Pipeline
+                Your campaigns
               </h2>
             </div>
           </div>
@@ -545,6 +546,7 @@ export default function AdvertiserPortal() {
             {orders.map((order) => {
               const isProofReady = order.status.type === "ProofSubmitted";
               const isApproved = order.status.type === "Approved";
+              const isSettled = order.status.type === "Settled";
               const isDisputed = order.status.type === "Disputed";
               const isAuditing = auditingOrders[order.orderId];
               const auditVerdict = auditResults[order.orderId];
@@ -559,11 +561,11 @@ export default function AdvertiserPortal() {
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-mono px-2.5 py-1 rounded bg-white/[0.04] border border-white/10 text-gray-400">
-                      ORDER ID: <span className="text-white font-semibold">{order.orderId}</span>
+                      <span className="text-white">{order.orderId}</span>
                     </span>
                     <span
-                      className={`text-xs font-mono px-2.5 py-0.5 rounded border uppercase ${
-                        isApproved
+                      className={`text-xs font-mono px-2.5 py-0.5 rounded border  ${
+                        isSettled || isApproved
                           ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
                           : isDisputed
                           ? "bg-rose-500/10 text-rose-400 border-rose-500/30"
@@ -574,25 +576,25 @@ export default function AdvertiserPortal() {
                           : "bg-amber-500/10 text-amber-300 border-amber-500/30"
                       }`}
                     >
-                      {order.status.type === "Rejected" ? "DECLINED BY CREATOR" : order.status.type}
+                      {STATUS_LABEL[order.status.type] ?? order.status.type}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-3 gap-2 p-3 bg-white/[0.02] rounded-lg border border-white/[0.06] text-xs font-mono">
                     <div>
-                      <div className="text-[9px] uppercase tracking-wider text-gray-500 font-bold">LOCKED VALUE</div>
+                      <div className="text-xs   text-gray-400 font-bold">Held</div>
                       <div className="text-sm font-bold text-cyan-400 tabular-nums mt-0.5">
                         {formatUsdc(order.amountUsdcRaw)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[9px] uppercase tracking-wider text-gray-500 font-bold">INFLUENCER</div>
+                      <div className="text-xs   text-gray-400 font-bold">Creator</div>
                       <div className="text-xs font-semibold text-gray-300 mt-0.5">
                         {formatAddress(order.influencerAddress)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[9px] uppercase tracking-wider text-gray-500 font-bold">EVM RECEIPT</div>
+                      <div className="text-xs   text-gray-400 font-bold">Receipt</div>
                       <div className="text-xs text-gray-400 mt-0.5">
                         {formatAddress(order.evmTxHash)}
                       </div>
@@ -603,13 +605,13 @@ export default function AdvertiserPortal() {
                     {order.campaign ? (
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-gray-400">
-                          Pays when a post (ideally <span className="text-cyan-300">#{order.campaign.hashtag}</span>) reaches
+                          Pays when a post (preferably <span className="text-cyan-300">#{order.campaign.hashtag}</span>) reaches
                         </span>
                         <span className="text-white font-semibold tabular-nums">{order.campaign.targetViews.toLocaleString("en-US")} views</span>
                       </div>
                     ) : (
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-amber-300">No agreed reach yet.</span>
+                        <span className="text-amber-300">No target set.</span>
                         <input
                           type="number"
                           value={legacyTargets[order.orderId] ?? ""}
@@ -629,14 +631,14 @@ export default function AdvertiserPortal() {
                   {isProofReady && (
                     <div className="p-4 bg-black/40 rounded-lg border border-white/10 space-y-3">
                       <div className="flex items-center justify-between">
-                        <div className="text-xs font-mono text-gray-400">Live deliverable proof:</div>
+                        <div className="text-xs font-mono text-gray-400">Submitted post</div>
                         <button
                           onClick={() => handleRunAiAudit(order.orderId, liveUrl)}
                           disabled={isAuditing}
                           className="px-3 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-mono flex items-center gap-1.5 hover:bg-cyan-500/20 transition-all"
                         >
                           <Radar className={`h-3.5 w-3.5 ${isAuditing ? "animate-spin" : ""}`} />
-                          {isAuditing ? "Crawling post..." : auditVerdict ? "Re-run crawler" : "Run crawler audit"}
+                          {isAuditing ? "Checking…" : auditVerdict ? "Check again" : "Check post"}
                         </button>
                       </div>
 
@@ -659,31 +661,31 @@ export default function AdvertiserPortal() {
 
                   {isDisputed && (
                     <div className="p-3 rounded-lg bg-rose-500/[0.08] border border-rose-500/30 text-xs font-mono text-rose-300">
-                      Dispute Reason: {(order.status as any).reason || "Under review"}
+                      Reason: {(order.status as any).reason || "Under review"}
                     </div>
                   )}
 
                   <div className="pt-2 flex flex-wrap items-center justify-end gap-3">
                     {/* Unilateral Timeout Refund Action */}
-                    {!isApproved && (
+                    {!isApproved && !isSettled && (
                       <button
                         onClick={() => handleClaimRefund(order.orderId)}
                         className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/10 text-gray-300 hover:text-white hover:bg-white/[0.08] text-xs font-mono flex items-center gap-1.5 transition-all"
                         title="If content was unfulfilled and 7-day timelock has expired, reclaim 100% of USDC"
                       >
                         <RotateCcw className="h-3.5 w-3.5 text-gray-400" />
-                        Timelock Refund
+                        Refund
                       </button>
                     )}
 
                     {/* Dispute Deliverable Button */}
-                    {isProofReady && !isApproved && !isDisputed && (
+                    {isProofReady && !isApproved && !isSettled && !isDisputed && (
                       <button
                         onClick={() => setDisputeOrderId(order.orderId)}
                         className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 hover:bg-rose-500/20 text-xs font-mono flex items-center gap-1.5 transition-all"
                       >
                         <AlertOctagon className="h-3.5 w-3.5 text-rose-400" />
-                        Dispute Proof
+                        Dispute
                       </button>
                     )}
 
@@ -692,33 +694,46 @@ export default function AdvertiserPortal() {
                         onClick={() => handleVerifyAndRelease(order.orderId)}
                         disabled={isVerifying || !order.campaign}
                         title={`Scans the creator's posts since the deposit (#${order.campaign?.hashtag ?? CAMPAIGN_HASHTAG} first) and releases payment only if the agreed reach is proven`}
-                        className="px-5 py-2 rounded-lg bg-cyan-500 text-gray-950 font-semibold text-xs tracking-wide uppercase hover:bg-cyan-400 hover:shadow-[0_0_20px_rgba(6,182,212,0.4)] disabled:opacity-50 transition-all font-mono flex items-center gap-2"
+                        className="px-5 py-2 rounded-lg bg-cyan-500 text-gray-950 font-semibold text-xs   hover:bg-cyan-400 disabled:opacity-50 transition-all font-mono flex items-center gap-2"
                       >
                         {isVerifying ? <Radar className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                        {isVerifying ? "Scanning profile..." : "Scan Posts & Release"}
+                        {isVerifying ? "Checking…" : "Verify & release"}
                       </button>
+                    )}
+
+                    {isSettled && (
+                      <div className="text-xs text-emerald-400 font-mono flex items-center gap-2 font-semibold">
+                        <CheckCircle2 className="h-4 w-4" /> Settled: Escrow released to creator on-chain.
+                      </div>
                     )}
 
                     {isApproved && (
                       <div className="text-xs text-emerald-400 font-mono flex items-center gap-2 font-semibold">
-                        <CheckCircle2 className="h-4 w-4" /> Reach verified, release voucher signed. Creator can claim on-chain.
+                        <CheckCircle2 className="h-4 w-4" /> Verified. The creator can now claim payment.
+                      </div>
+                    )}
+
+                    {verifyError[order.orderId] && (
+                      <div className="w-full text-xs text-rose-400 font-mono bg-rose-500/10 border border-rose-500/30 rounded-lg p-2.5 flex items-center gap-2 mt-2">
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+                        <span>{verifyError[order.orderId]}</span>
                       </div>
                     )}
 
                     {order.status.type === "Rejected" && (
                       <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-xs space-y-2 text-rose-300 font-sans">
                         <div className="font-semibold font-mono flex items-center gap-1.5 text-rose-400">
-                          <X className="h-4 w-4" /> Creator Declined Campaign Offer
+                          <X className="h-4 w-4" /> Creator declined
                         </div>
-                        <div className="text-[11px] text-gray-400">
-                          {order.status.reason || "The creator chose not to accept this task."} Your {formatUsdc(order.amountUsdcRaw)} locked in escrow can be refunded.
+                        <div className="text-xs text-gray-400">
+                          {order.status.reason || "The creator did not accept this task."} Your {formatUsdc(order.amountUsdcRaw)} locked in escrow can be refunded.
                         </div>
                         <button
                           onClick={() => handleClaimRefund(order.orderId)}
                           disabled={reclaimingOrders[order.orderId]}
                           className="px-3 py-1.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 text-xs font-mono font-semibold"
                         >
-                          {reclaimingOrders[order.orderId] ? "Processing..." : "Reclaim Escrowed Funds"}
+                          {reclaimingOrders[order.orderId] ? "Working…" : "Get refund"}
                         </button>
                       </div>
                     )}
@@ -730,278 +745,172 @@ export default function AdvertiserPortal() {
         </section>
       </main>
 
-      {/* Escrow Deposit Modal */}
+      {/* Lock payment */}
       {isFundModalOpen && selectedInfluencer && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="w-full max-w-lg my-auto max-h-[92vh] flex flex-col">
-            <LaserBeamBorder glowColor="cyan" className="max-h-[90vh] flex flex-col">
-              <div className="p-5 sm:p-7 space-y-5 overflow-y-auto max-h-[85vh] pr-2 scrollbar-thin scrollbar-thumb-white/10">
-                <div className="flex items-center justify-between border-b border-white/10 pb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="h-9 w-9 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
-                      <Lock className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <h3 className="font-bold text-base text-white">Smart Escrow Vault Deposit</h3>
-                      <div className="text-[10px] font-mono text-cyan-400 uppercase tracking-wider">
-                        MULTI-STAGE CRYPTOGRAPHIC LOCK
-                      </div>
-                    </div>
-                  </div>
-                  <button
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="fund-title"
+          className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => !isTransacting && setIsFundModalOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[#14161c] border border-white/10 p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 id="fund-title" className="text-lg font-semibold text-white">
+                  {fundStep === 3 ? "Payment locked" : `Hire ${selectedInfluencer.handle}`}
+                </h2>
+                <p className="text-sm text-gray-400">{selectedInfluencer.platform} · {formatAddress(selectedInfluencer.evmAddress)}</p>
+              </div>
+              <button onClick={() => setIsFundModalOpen(false)} aria-label="Close" className="text-gray-400 hover:text-white">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {fundStep === 3 ? (
+              <div className="space-y-5">
+                <p className="text-gray-300">
+                  <span className="text-white font-medium tabular-nums">{depositAmount} USDC</span> is held in escrow for {selectedInfluencer.handle}. It is
+                  released only when their post reaches the target.
+                </p>
+                <p className="text-sm text-gray-400">Order {pendingOrderId}</p>
+                <div className="flex gap-3">
+                  <Link
+                    href="/influencer"
                     onClick={() => setIsFundModalOpen(false)}
-                    className="text-gray-400 hover:text-white transition-colors"
+                    className="flex-1 text-center py-2.5 rounded-lg bg-cyan-500 text-gray-950 font-medium hover:bg-cyan-400"
                   >
-                    <X className="h-5 w-5" />
+                    Open Creator Studio
+                  </Link>
+                  <button onClick={() => setIsFundModalOpen(false)} className="px-4 py-2.5 rounded-lg bg-white/10 text-white hover:bg-white/15">
+                    Done
                   </button>
                 </div>
-
-                {/* Progress Step Sequencer */}
-                <div className="grid grid-cols-3 gap-2 text-center text-[10px] font-mono font-semibold">
-                  <div
-                    className={`p-2 rounded-lg border ${
-                      fundStep >= 1
-                        ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-300"
-                        : "bg-white/[0.02] border-white/10 text-gray-500"
-                    }`}
-                  >
-                    1. AUTHORIZE USDC
-                  </div>
-                  <div
-                    className={`p-2 rounded-lg border ${
-                      fundStep >= 2
-                        ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-300"
-                        : "bg-white/[0.02] border-white/10 text-gray-500"
-                    }`}
-                  >
-                    2. LOCK ON EVM
-                  </div>
-                  <div
-                    className={`p-2 rounded-lg border ${
-                      fundStep >= 3
-                        ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-300"
-                        : "bg-white/[0.02] border-white/10 text-gray-500"
-                    }`}
-                  >
-                    3. CANISTER SYNC
-                  </div>
-                </div>
-
-                {/* Same-Device & Wallet Status Check */}
-                {!address ? (
-                  <div className="p-3 bg-cyan-500/10 border border-cyan-500/30 rounded-lg text-xs space-y-2">
-                    <div className="text-cyan-300 font-semibold flex items-center gap-2">
-                      <Lock className="h-4 w-4" /> Wallet Not Connected
-                    </div>
-                    <div className="text-gray-400 text-[11px]">
-                      Connect your wallet to approve USDC and lock funds in smart escrow.
-                    </div>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => connect()}
-                        className="px-3 py-1.5 rounded bg-cyan-500 text-gray-950 text-xs font-semibold hover:bg-cyan-400 font-mono"
-                      >
-                        Connect Wallet
-                      </button>
-                      {CHAIN.chainId === 31337 && (
-                        <button
-                          type="button"
-                          onClick={() => connectDevAccount("account-0")}
-                          className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/20 text-cyan-300 text-xs font-mono border border-cyan-500/30"
-                        >
-                          Use Dev Advertiser (#0)
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ) : address.toLowerCase() === selectedInfluencer.evmAddress.toLowerCase() ? (
-                  <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-xs space-y-1.5 text-amber-300">
-                    <div className="font-semibold flex items-center gap-1.5">
-                      <AlertTriangle className="h-4 w-4 shrink-0" /> Same Device: Creator Wallet Connected
-                    </div>
-                    <div className="text-[11px] text-gray-400">
-                      Your current wallet is the beneficiary creator&apos;s address ({formatAddress(address)}). The escrow contract prohibits self-dealing. Switch to an advertiser account to fund.
-                    </div>
-                    {CHAIN.chainId === 31337 && (
-                      <button
-                        type="button"
-                        onClick={() => connectDevAccount("account-0")}
-                        className="mt-1 px-3 py-1.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 text-xs font-mono font-semibold"
-                      >
-                        Switch to Advertiser Account #0
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between text-[11px] font-mono px-3 py-2 bg-white/[0.02] rounded-lg border border-white/[0.06] text-gray-400">
-                    <div>
-                      Payer: <span className="text-gray-200 font-semibold">{formatAddress(address)}</span>
-                      {usdcBalance !== null && (
-                        <span className="ml-2 text-cyan-300 font-semibold">
-                          ({(Number(usdcBalance) / 1e6).toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC)
-                        </span>
-                      )}
-                    </div>
-                    {CHAIN.chainId === 31337 && (
-                      <button
-                        type="button"
-                        onClick={() => requestFaucet()}
-                        className="text-[10px] text-cyan-400 hover:underline"
-                      >
-                        +Claim 10k USDC
-                      </button>
-                    )}
-                  </div>
+              </div>
+            ) : !address ? (
+              <div className="space-y-4">
+                <p className="text-gray-300">Connect a wallet to lock payment.</p>
+                <button
+                  onClick={() => (CHAIN.chainId === 31337 ? connectDevAccount("account-0") : connect())}
+                  className="w-full py-2.5 rounded-lg bg-cyan-500 text-gray-950 font-medium hover:bg-cyan-400"
+                >
+                  {CHAIN.chainId === 31337 ? "Use test advertiser account" : "Connect wallet"}
+                </button>
+              </div>
+            ) : address.toLowerCase() === selectedInfluencer.evmAddress.toLowerCase() ? (
+              <div className="space-y-3">
+                <p className="text-amber-300">This wallet belongs to the creator. An advertiser can&apos;t pay themselves.</p>
+                {CHAIN.chainId === 31337 && (
+                  <button onClick={() => connectDevAccount("account-0")} className="w-full py-2.5 rounded-lg bg-white/10 text-white hover:bg-white/15">
+                    Switch to the test advertiser
+                  </button>
                 )}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="text-sm text-gray-300">Amount (USDC)</span>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      value={depositAmount}
+                      onChange={(e) => setDepositAmount(e.target.value)}
+                      disabled={isTransacting}
+                      className="mt-1 w-full px-3 py-2 bg-white/[0.06] border border-white/10 rounded-lg text-white tabular-nums"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-sm text-gray-300">Target views</span>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      value={targetViews}
+                      onChange={(e) => setTargetViews(e.target.value)}
+                      disabled={isTransacting}
+                      className="mt-1 w-full px-3 py-2 bg-white/[0.06] border border-white/10 rounded-lg text-white tabular-nums"
+                    />
+                  </label>
+                </div>
+                <p className="text-sm text-gray-400">
+                  {usdcBalance !== null && <>Your balance: {(Number(usdcBalance) / 1e6).toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC. </>}
+                  If the work isn&apos;t delivered, you can refund after 7 days.
+                </p>
 
-                <div className="space-y-4 font-mono">
-                  <div>
-                    <label className="text-[10px] uppercase font-bold tracking-wider text-gray-400">
-                      BENEFICIARY CREATOR
-                    </label>
-                    <div className="mt-1 p-3 bg-white/[0.03] rounded-lg border border-white/10 flex justify-between items-center text-xs">
-                      <span className="font-bold text-white">{selectedInfluencer.handle}</span>
-                      <span className="text-gray-400 text-[11px]">
-                        {formatAddress(selectedInfluencer.evmAddress)}
-                      </span>
+                <details className="group rounded-lg border border-white/10">
+                  <summary className="cursor-pointer select-none px-3 py-2.5 text-sm text-gray-300 hover:text-white">Add a brief (optional)</summary>
+                  <div className="px-3 pb-3 space-y-2">
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={isGeneratingBrief}
+                        onClick={handleAiAutoBrief}
+                        className="text-sm text-cyan-400 hover:text-cyan-300 disabled:opacity-50"
+                      >
+                        {isGeneratingBrief ? "Writing…" : "Write it for me"}
+                      </button>
                     </div>
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] uppercase font-bold tracking-wider text-gray-400">
-                      ESCROW VALUE (USDC)
-                    </label>
-                    <div className="relative mt-1">
-                      <input
-                        type="number"
-                        value={depositAmount}
-                        onChange={(e) => setDepositAmount(e.target.value)}
-                        disabled={fundStep > 1}
-                        className="w-full px-4 py-3 bg-white/[0.04] border border-white/10 rounded-lg text-white font-mono text-lg focus:outline-none focus:border-cyan-400 tabular-nums"
-                        placeholder="2400"
-                      />
-                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 font-bold">
-                        USDC
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="text-[10px] uppercase font-bold tracking-wider text-gray-400">
-                      CAMPAIGN BRIEF (THE CREATOR&apos;S SCRIPTS ARE WRITTEN FROM THIS)
-                    </label>
                     <input
                       value={brief.productName}
                       onChange={(e) => setBrief((b) => ({ ...b, productName: e.target.value }))}
-                      disabled={fundStep > 1}
-                      placeholder="What you're promoting, e.g. Acme Wallet"
-                      className="w-full px-3 py-2.5 bg-white/[0.04] border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-cyan-400 font-sans"
+                      disabled={isTransacting}
+                      placeholder="Product name"
+                      aria-label="Product name"
+                      className="w-full px-3 py-2 bg-white/[0.06] border border-white/10 rounded-lg text-white text-sm"
                     />
                     <textarea
                       value={brief.keyMessage}
                       onChange={(e) => setBrief((b) => ({ ...b, keyMessage: e.target.value }))}
-                      disabled={fundStep > 1}
-                      placeholder={"What the post must say, one point per line, e.g.\nSelf-custody in 30 seconds\nNo seed phrase to lose"}
-                      className="w-full h-20 px-3 py-2.5 bg-white/[0.04] border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-cyan-400 font-sans"
+                      disabled={isTransacting}
+                      placeholder="Key points, one per line"
+                      aria-label="Key points"
+                      rows={3}
+                      className="w-full px-3 py-2 bg-white/[0.06] border border-white/10 rounded-lg text-white text-sm"
                     />
                     <div className="grid grid-cols-2 gap-2">
                       <input
                         value={brief.link}
                         onChange={(e) => setBrief((b) => ({ ...b, link: e.target.value }))}
-                        disabled={fundStep > 1}
-                        placeholder="Link (optional)"
-                        className="px-3 py-2.5 bg-white/[0.04] border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-cyan-400 font-sans"
+                        disabled={isTransacting}
+                        placeholder="Link to include"
+                        aria-label="Link to include"
+                        className="px-3 py-2 bg-white/[0.06] border border-white/10 rounded-lg text-white text-sm"
                       />
                       <input
                         value={brief.mention}
                         onChange={(e) => setBrief((b) => ({ ...b, mention: e.target.value }))}
-                        disabled={fundStep > 1}
-                        placeholder="@account to tag (optional)"
-                        className="px-3 py-2.5 bg-white/[0.04] border border-white/10 rounded-lg text-white text-xs focus:outline-none focus:border-cyan-400 font-sans"
+                        disabled={isTransacting}
+                        placeholder="@account to tag"
+                        aria-label="Account to tag"
+                        className="px-3 py-2 bg-white/[0.06] border border-white/10 rounded-lg text-white text-sm"
                       />
                     </div>
                   </div>
-
-                  <div>
-                    <label className="text-[10px] uppercase font-bold tracking-wider text-gray-400">
-                      AGREED REACH (VIEWS ON ONE POST)
-                    </label>
-                    <input
-                      type="number"
-                      value={targetViews}
-                      onChange={(e) => setTargetViews(e.target.value)}
-                      disabled={fundStep > 1}
-                      className="mt-1 w-full px-4 py-3 bg-white/[0.04] border border-white/10 rounded-lg text-white font-mono text-sm focus:outline-none focus:border-cyan-400 tabular-nums"
-                      placeholder="10000"
-                    />
-                    <p className="mt-1 text-[10px] text-gray-500 font-sans">
-                      Payment releases only when a post by the creator published after this deposit (ideally tagged #{CAMPAIGN_HASHTAG}) shows
-                      at least this many public views. Their median is {selectedInfluencer.avgViews.toLocaleString("en-US")}.
-                    </p>
-                  </div>
-
-                  <div className="p-3 bg-white/[0.02] rounded-lg border border-white/10 text-xs text-gray-400 space-y-1">
-                    <div className="flex items-center gap-1.5 text-cyan-400 font-semibold text-[11px]">
-                      <Clock className="h-3.5 w-3.5" /> 7-DAY UNILATERAL REFUND TIMELOCK
-                    </div>
-                    <p className="text-[11px] leading-relaxed font-sans">
-                      Funds remain locked under smart contract guarantee. If milestones are unfulfilled, 
-                      reclaim 100% of your funds unilaterally on Ethereum.
-                    </p>
-                  </div>
-
-                  {txSuccessHash && (
-                    <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs space-y-1">
-                      <div className="font-bold">EVM Deposit Mined Successfully:</div>
-                      <div className="break-all text-[11px] text-emerald-400 font-mono">{txSuccessHash}</div>
-                    </div>
-                  )}
-                </div>
+                </details>
 
                 {txError && (
-                  <div className="text-[11px] font-mono text-rose-400 break-words border border-rose-500/30 rounded-lg p-2 bg-rose-500/10">
+                  <p role="alert" className="text-sm text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg p-3">
                     {txError}
-                  </div>
+                  </p>
                 )}
 
-                <div className="flex items-center justify-end gap-3 pt-2">
-                  <button
-                    onClick={() => setIsFundModalOpen(false)}
-                    className="px-4 py-2 text-xs font-mono text-gray-400 hover:text-white"
-                  >
+                <div className="flex items-center justify-end gap-3">
+                  <button onClick={() => setIsFundModalOpen(false)} disabled={isTransacting} className="px-4 py-2 text-gray-300 hover:text-white disabled:opacity-50">
                     Cancel
                   </button>
-                  {!address ? (
-                    <button
-                      onClick={() => (CHAIN.chainId === 31337 ? connectDevAccount("account-0") : connect())}
-                      className="px-6 py-2.5 rounded-lg bg-cyan-500 text-gray-950 font-semibold text-xs tracking-wide uppercase hover:bg-cyan-400 hover:shadow-[0_0_20px_rgba(6,182,212,0.4)] font-mono"
-                    >
-                      Connect Wallet to Deposit
-                    </button>
-                  ) : (
-                    <button
-                      disabled={isTransacting}
-                      onClick={handleNextFundingStep}
-                      className="px-6 py-2.5 rounded-lg bg-cyan-500 text-gray-950 font-semibold text-xs tracking-wide uppercase hover:bg-cyan-400 hover:shadow-[0_0_20px_rgba(6,182,212,0.4)] disabled:opacity-50 transition-all font-mono flex items-center gap-2"
-                    >
-                      {isTransacting ? (
-                        <>
-                          <span className="h-3.5 w-3.5 border-2 border-gray-950 border-t-transparent rounded-full animate-spin" />
-                          Executing Stage {fundStep}...
-                        </>
-                      ) : fundStep === 1 ? (
-                        "Authorize Allowance"
-                      ) : fundStep === 2 ? (
-                        "Deposit into Escrow"
-                      ) : (
-                        "Sync Canister & Finalize"
-                      )}
-                    </button>
-                  )}
+                  <button
+                    disabled={isTransacting}
+                    onClick={handleNextFundingStep}
+                    className="px-5 py-2.5 rounded-lg bg-cyan-500 text-gray-950 font-medium hover:bg-cyan-400 disabled:opacity-60"
+                  >
+                    {isTransacting ? `Working… (step ${fundStep} of 2)` : `Lock ${depositAmount || "0"} USDC`}
+                  </button>
                 </div>
-              </div>
-            </LaserBeamBorder>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -1013,7 +922,7 @@ export default function AdvertiserPortal() {
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="font-bold text-white flex items-center gap-2">
                 <AlertOctagon className="h-5 w-5 text-rose-400" />
-                Dispute Campaign Deliverable
+                Dispute this post
               </h3>
               <button onClick={() => setDisputeOrderId(null)} className="text-gray-400 hover:text-white">
                 <X className="h-5 w-5" />
@@ -1021,15 +930,15 @@ export default function AdvertiserPortal() {
             </div>
 
             <p className="text-xs text-gray-400 leading-relaxed font-sans">
-              Raising a dispute flags this order on the settlement engine, halting automatic payouts until manual resolution or timeout.
+              Disputing stops any payout for this order until it is resolved or the refund timer ends.
             </p>
 
             <div className="space-y-2">
-              <label className="text-xs font-mono text-gray-300">Dispute Reason / Defect</label>
+              <label className="text-xs font-mono text-gray-300">What is wrong?</label>
               <textarea
                 value={disputeReason}
                 onChange={(e) => setDisputeReason(e.target.value)}
-                placeholder="e.g. Mandatory hashtags missing, audio cut off, or incorrect product URL."
+                placeholder="For example: required hashtag missing or wrong product link."
                 className="w-full rounded-lg bg-white/[0.04] border border-white/10 p-3 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-rose-400 h-24 font-sans"
               />
             </div>
@@ -1043,9 +952,9 @@ export default function AdvertiserPortal() {
               </button>
               <button
                 onClick={handleConfirmDispute}
-                className="px-5 py-2 rounded-lg bg-rose-500 text-white font-semibold text-xs tracking-wide hover:bg-rose-400 font-mono"
+                className="px-5 py-2 rounded-lg bg-rose-500 text-white font-semibold text-xs  hover:bg-rose-400 font-mono"
               >
-                Confirm Dispute
+                Submit dispute
               </button>
             </div>
           </div>
@@ -1062,7 +971,7 @@ function VerificationSummary({ v }: { v: VerificationResult }) {
         {v.passed ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <AlertTriangle className="h-3.5 w-3.5 shrink-0" />}
         <span className="break-words">{v.summary}</span>
       </div>
-      <div className="text-[10px] text-gray-500">
+      <div className="text-xs text-gray-400">
         Scanned {v.postsScanned} posts, {v.matchingPosts} tagged · {new Date(v.checkedAt).toLocaleString("en-US")}
         {v.bestPost && (
           <>

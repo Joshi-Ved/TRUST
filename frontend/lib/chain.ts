@@ -191,7 +191,8 @@ export async function approveUsdc(signer: AnySigner, raw: bigint): Promise<strin
   const owner = await signer.getAddress();
   const current: bigint = await usdcOf(signer).allowance(owner, CHAIN.escrow);
   if (current >= raw) return "";
-  const tx = await usdcOf(signer).approve(CHAIN.escrow, raw);
+  const nonce = await signer.getNonce("pending");
+  const tx = await usdcOf(signer).approve(CHAIN.escrow, raw, { nonce });
   await tx.wait();
   return tx.hash;
 }
@@ -203,7 +204,8 @@ export async function depositToEscrow(
   raw: bigint,
   timeoutSeconds = 7 * ONE_DAY
 ): Promise<string> {
-  const tx = await escrowOf(signer).depositFunds(toOrderIdBytes32(orderId), influencer, raw, timeoutSeconds);
+  const nonce = await signer.getNonce("pending");
+  const tx = await escrowOf(signer).depositFunds(toOrderIdBytes32(orderId), influencer, raw, timeoutSeconds, { nonce });
   await tx.wait();
   return tx.hash;
 }

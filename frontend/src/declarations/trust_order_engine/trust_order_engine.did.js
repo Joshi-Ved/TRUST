@@ -1,4 +1,4 @@
-export const idlFactory = ({ IDL }: { IDL: any }) => {
+export const idlFactory = ({ IDL }) => {
   const OrderStatus = IDL.Variant({
     Created: IDL.Null,
     PaymentVerified: IDL.Null,
@@ -83,6 +83,18 @@ export const idlFactory = ({ IDL }: { IDL: any }) => {
       [IDL.Variant({ Ok: SettlementSignatureResponse, Err: IDL.Text })],
       []
     ),
+    get_evm_signer_address: IDL.Func([], [IDL.Variant({ Ok: IDL.Text, Err: IDL.Text })], []),
+    set_operator: IDL.Func([IDL.Principal], [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })], []),
+    upsert_influencer: IDL.Func(
+      [IDL.Text, IDL.Text, IDL.Text, IDL.Nat64, IDL.Nat64, IDL.Nat32, IDL.Nat8],
+      [IDL.Variant({ Ok: IDL.Bool, Err: IDL.Text })],
+      []
+    ),
+    update_influencer_metrics: IDL.Func(
+      [IDL.Text, IDL.Nat64, IDL.Nat32, IDL.Nat8],
+      [IDL.Variant({ Ok: IDL.Bool, Err: IDL.Text })],
+      []
+    ),
     get_order: IDL.Func([IDL.Text], [IDL.Opt(Order)], ["query"]),
     list_orders: IDL.Func([], [IDL.Vec(Order)], ["query"]),
     list_influencers: IDL.Func([], [IDL.Vec(InfluencerProfile)], ["query"]),
@@ -90,6 +102,6 @@ export const idlFactory = ({ IDL }: { IDL: any }) => {
   });
 };
 
-export const init = ({ IDL }: { IDL: any }) => {
+export const init = ({ IDL }) => {
   return [];
 };

@@ -16,6 +16,8 @@ export interface RawEngagementData {
     views: number;
     likes: number;
     reposts: number;
+    /** Reply count when comment text is not available (public timelines expose counts, not comment bodies). */
+    replies?: number;
     comments: Array<{
       text: string;
       isSuspectedBot?: boolean;
@@ -89,7 +91,7 @@ export function analyzeInfluencerMetrics(
   const avgViews = viewCounts.reduce((a, b) => a + b, 0) / viewCounts.length;
 
   for (const post of posts) {
-    const interactions = post.likes + post.reposts + post.comments.length;
+    const interactions = post.likes + post.reposts + Math.max(post.comments.length, post.replies ?? 0);
     const rate = post.views > 0 ? (interactions / post.views) * 100 : (interactions / Math.max(followers, 1)) * 100;
     totalEngagementSum += rate;
 
@@ -104,7 +106,8 @@ export function analyzeInfluencerMetrics(
   }
 
   const avgEngagementRate = parseFloat((totalEngagementSum / posts.length).toFixed(2));
-  const commentEntropy = calculateCommentEntropy(allComments);
+  // Without comment text there is no vocabulary to measure: stay neutral instead of penalising the creator.
+  const commentEntropy = allComments.length > 0 ? calculateCommentEntropy(allComments) : 3.0;
   const suspiciousRatio = allComments.length > 0 ? botCommentCount / allComments.length : 0;
 
   // Consistency: lower standard deviation in legitimate organic posts relative to views

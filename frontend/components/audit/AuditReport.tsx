@@ -45,7 +45,7 @@ export function AuditReport({ report, compact = false }: { report: Report; compa
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold tracking-wider border ${v.badgeCls}`}>
+              <span className={`px-2 py-0.5 rounded text-xs font-mono font-bold  border ${v.badgeCls}`}>
                 {v.label}
               </span>
               <span className="text-xs font-mono text-gray-400">ID: {report.id}</span>
@@ -62,7 +62,7 @@ export function AuditReport({ report, compact = false }: { report: Report; compa
               {report.authenticityScore}
               <span className="text-sm font-normal text-gray-400">/100</span>
             </div>
-            <div className="text-[10px] font-mono uppercase tracking-widest text-cyan-400">
+            <div className="text-xs font-mono   text-cyan-400">
               Authenticity
             </div>
           </div>
@@ -79,8 +79,8 @@ export function AuditReport({ report, compact = false }: { report: Report; compa
               ["Replies", s.replies],
             ].map(([label, val]) => (
               <div key={label as string} className="rounded-lg bg-white/[0.02] border border-white/[0.06] p-3.5 space-y-1">
-                <div className="text-[11px] font-mono text-gray-400 uppercase tracking-wider">{label}</div>
-                <div className={`font-mono text-base font-semibold tabular-nums ${val === null ? "text-gray-500 text-xs" : "text-white"}`}>
+                <div className="text-xs font-mono text-gray-400  ">{label}</div>
+                <div className={`font-mono text-base font-semibold tabular-nums ${val === null ? "text-gray-400 text-xs" : "text-white"}`}>
                   {fmt(val as number | null)}
                 </div>
               </div>
@@ -115,7 +115,7 @@ export function AuditReport({ report, compact = false }: { report: Report; compa
 
       {/* Compliance Checks Checklist */}
       <div className="p-5 border-t border-white/[0.08] space-y-3 bg-white/[0.01]">
-        <div className="text-[11px] font-mono uppercase tracking-wider text-gray-400">Campaign Deliverable Verification</div>
+        <div className="text-xs font-medium text-gray-400">Campaign Deliverable Verification</div>
         <div className="space-y-2">
           {report.checks.map((c) => (
             <div key={c.id} className="flex items-start gap-2.5 text-xs">
@@ -124,7 +124,7 @@ export function AuditReport({ report, compact = false }: { report: Report; compa
               ) : c.pass === false ? (
                 <XCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
               ) : (
-                <MinusCircle className="h-4 w-4 text-gray-500 shrink-0 mt-0.5" />
+                <MinusCircle className="h-4 w-4 text-gray-400 shrink-0 mt-0.5" />
               )}
               <div className="flex-1">
                 <span className="font-medium text-gray-200">{c.label}</span>
@@ -138,13 +138,13 @@ export function AuditReport({ report, compact = false }: { report: Report; compa
       {/* Anomaly Flags */}
       {report.flags.length > 0 && (
         <div className="p-5 border-t border-white/[0.08] space-y-2.5 bg-rose-500/[0.03]">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-rose-400">Detected Anomalies</div>
+          <div className="text-xs font-medium text-rose-400">Detected Anomalies</div>
           <div className="space-y-2">
             {report.flags.map((f, i) => (
               <div key={i} className="flex items-start gap-2.5 text-xs text-rose-300/90">
                 <ShieldAlert className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
                 <div>
-                  <span className="font-mono uppercase font-bold text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 mr-2">
+                  <span className="font-mono  font-bold text-xs px-1.5 py-0.5 rounded bg-rose-500/20 mr-2">
                     {f.severity}
                   </span>
                   {f.message}
@@ -155,7 +155,7 @@ export function AuditReport({ report, compact = false }: { report: Report; compa
         </div>
       )}
 
-      <div className="px-5 py-3 border-t border-white/[0.06] bg-black/40 flex items-center justify-between text-[11px] font-mono text-gray-500">
+      <div className="px-5 py-3 border-t border-white/[0.06] bg-black/40 flex items-center justify-between text-xs font-mono text-gray-400">
         <span>Report Hash: {report.reportHash.slice(0, 18)}...</span>
         <a
           href={report.url}

@@ -171,7 +171,7 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
             </div>
             <div>
               <h3 className="font-bold text-white text-base">Direct Token Transfer</h3>
-              <p className="text-[11px] font-mono text-cyan-400">
+              <p className="text-xs font-mono text-cyan-400">
                 SEND USDC & ETH BETWEEN WALLETS ON {CHAIN.network.toUpperCase()}
               </p>
             </div>
@@ -184,13 +184,13 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
         {/* Sender Status */}
         <div className="p-3 bg-white/[0.02] border border-white/10 rounded-xl flex items-center justify-between text-xs font-mono">
           <div className="space-y-0.5">
-            <div className="text-[10px] uppercase text-gray-500">From (Active Signer)</div>
+            <div className="text-xs  text-gray-400">From (Active Signer)</div>
             <div className="text-white font-semibold">
               {address ? formatAddress(address) : "Not Connected"}
             </div>
           </div>
           <div className="text-right space-y-0.5">
-            <div className="text-[10px] uppercase text-gray-500">Available Balance</div>
+            <div className="text-xs  text-gray-400">Available Balance</div>
             <div className="text-cyan-300 font-bold">
               {currentBalFormatted} {token}
             </div>
@@ -200,7 +200,7 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
         <form onSubmit={handleTransfer} className="space-y-5">
           {/* Token Selector */}
           <div className="space-y-1.5">
-            <label className="text-[11px] font-mono uppercase tracking-wider text-gray-300">
+            <label className="text-xs font-medium text-gray-300">
               Select Token
             </label>
             <div className="grid grid-cols-2 gap-2 font-mono text-xs">
@@ -209,7 +209,7 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
                 onClick={() => setToken("USDC")}
                 className={`py-2.5 rounded-lg border font-semibold flex items-center justify-center gap-2 transition-all ${
                   token === "USDC"
-                    ? "bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-[0_0_15px_rgba(6,182,212,0.2)]"
+                    ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
                     : "bg-white/[0.02] border-white/10 text-gray-400 hover:text-white"
                 }`}
               >
@@ -221,7 +221,7 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
                 onClick={() => setToken("ETH")}
                 className={`py-2.5 rounded-lg border font-semibold flex items-center justify-center gap-2 transition-all ${
                   token === "ETH"
-                    ? "bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-[0_0_15px_rgba(16,185,129,0.2)]"
+                    ? "bg-emerald-500/20 border-emerald-400 text-emerald-200"
                     : "bg-white/[0.02] border-white/10 text-gray-400 hover:text-white"
                 }`}
               >
@@ -234,11 +234,11 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
           {/* Quick Recipient Presets */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-mono uppercase tracking-wider text-gray-300">
+              <label className="text-xs font-medium text-gray-300">
                 Recipient Destination
               </label>
               {recipientOptions.length > 0 && (
-                <span className="text-[10px] text-gray-500 font-mono">Quick-pick presets</span>
+                <span className="text-xs text-gray-400 font-mono">Quick-pick presets</span>
               )}
             </div>
 
@@ -272,13 +272,13 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
           {/* Amount Input */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-mono uppercase tracking-wider text-gray-300">
+              <label className="text-xs font-medium text-gray-300">
                 Transfer Amount
               </label>
               <button
                 type="button"
                 onClick={handleSetMax}
-                className="text-[10px] font-mono text-cyan-400 hover:underline font-semibold"
+                className="text-xs font-mono text-cyan-400 hover:underline font-semibold"
               >
                 Use Max Balance
               </button>
@@ -300,7 +300,7 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
             </div>
 
             {/* Quick preset amount chips */}
-            <div className="flex flex-wrap gap-1.5 pt-1 font-mono text-[10px]">
+            <div className="flex flex-wrap gap-1.5 pt-1 font-mono text-xs">
               {token === "USDC"
                 ? ["100", "500", "1000", "2500"].map((preset) => (
                     <button
@@ -339,7 +339,7 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
                 <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
                 Transfer Confirmed on Blockchain!
               </div>
-              <div className="text-[11px] text-gray-400 break-all">
+              <div className="text-xs text-gray-400 break-all">
                 Tx: {txHash}
               </div>
               {EXPLORER_URL && (
@@ -347,7 +347,7 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
                   href={`${EXPLORER_URL}/tx/${txHash}`}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:underline"
+                  className="inline-flex items-center gap-1 text-xs text-cyan-400 hover:underline"
                 >
                   View on Explorer <ExternalLink className="h-3 w-3" />
                 </a>
@@ -368,7 +368,7 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
               <button
                 type="button"
                 onClick={() => connect()}
-                className="px-5 py-2.5 rounded-lg bg-cyan-500 text-gray-950 font-semibold text-xs tracking-wide uppercase hover:bg-cyan-400 font-mono"
+                className="px-5 py-2.5 rounded-lg bg-cyan-500 text-gray-950 font-semibold text-xs   hover:bg-cyan-400 font-mono"
               >
                 Connect Wallet
               </button>
@@ -376,7 +376,7 @@ export function TransferModal({ isOpen, onClose, defaultRecipient }: TransferMod
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="flex items-center gap-2 px-6 py-2.5 rounded-lg bg-gradient-to-r from-cyan-500 to-emerald-500 text-gray-950 font-semibold text-xs tracking-wide uppercase hover:from-cyan-400 hover:to-emerald-400 shadow-[0_0_20px_rgba(6,182,212,0.3)] disabled:opacity-50 transition-all font-mono"
+                className="flex items-center gap-2 px-6 py-2.5 rounded-lg bg-gradient-to-r from-cyan-500 to-emerald-500 text-gray-950 font-semibold text-xs   hover:from-cyan-400 hover:to-emerald-400 disabled:opacity-50 transition-all font-mono"
               >
                 {isSubmitting ? (
                   <>

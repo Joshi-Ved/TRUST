@@ -34,10 +34,14 @@
 - [x] **Ownership & Zero-address Guards**: Validated ownership transfer and zero-address check invariants.
 - [x] **Test Execution**: All 11 tests pass with 100% success.
 
-### 5. Analytics Service (`services/analytics/`)
-- [x] **Package & Config**: Added `package.json` and `tsconfig.json`.
-- [x] **Runner CLI**: Implemented `src/index.ts` connecting metric evaluations with ICP canister synchronizations.
-- [x] **Unit Tests**: Implemented `test/anomalyDetector.test.ts` verifying Shannon comment entropy, bot ratios, and authenticity scores. All tests pass.
+### 5. Analytics & Big Data Suite (`services/analytics/`)
+- [x] **Hadoop Distributed File System (HDFS)**: Built `src/bigdata/hdfs.ts` supporting directory partitioning, block allocation, POSIX permissions, and virtual partition pruning.
+- [x] **Apache Sqoop Engine**: Built `src/bigdata/sqoop.ts` providing bi-directional RDBMS to HDFS ETL with multi-mapper partitioning (`part-m-00000`), throughput tracking, and `_SUCCESS` markers.
+- [x] **Hadoop MapReduce Framework**: Built `src/bigdata/mapreduce.ts` implementing InputSplit, Map, Shuffle/Sort, and Reduce stages, featuring distributed Shannon comment entropy calculation and bot ring detection.
+- [x] **Apache Hive Data Warehouse**: Built `src/bigdata/hive.ts` supporting Metastore schema catalog, HiveQL parsing, aggregations (`COUNT`, `AVG`, `SUM`, `MIN`, `MAX`), predicate pushdown, and 4-stage MapReduce Explain DAG generation.
+- [x] **Big Data CLI**: Implemented `src/bigdata/cli.ts` exposing `sqoop:import`, `sqoop:export`, `hadoop:mr`, `hive:query`, and `hdfs:ls`.
+- [x] **Unit & Integration Tests**: Implemented `test/bigdata.test.ts` verifying all HDFS, Sqoop, MapReduce, and Hive operations. All tests pass with 100% success.
+- [x] **Interactive Frontend Console**: Integrated the Hadoop & Hive Data Warehouse terminal into `AnalyticsVisualizer.tsx` on the Advertiser Portal with live HiveQL query execution, Sqoop ETL triggers, and HDFS explorer.
 
 ### 6. Audit Crawler (`frontend/lib/audit/`)
 - [x] **Fetcher Hardening**: Added exponential backoff retry logic and domain-based rate limiting in `fetchers.ts`.

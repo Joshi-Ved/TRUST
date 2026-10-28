@@ -32,3 +32,24 @@ Thumbs.db
 .data/
 AGENTS.md
 *.log
+
+# Big Data Analytics Suite
+*bigdata*
+*big_data*
+frontend/app/bigdata/
+frontend/app/api/bigdata/
+frontend/components/bigdata/
+frontend/lib/bigdata/
+frontend/lib/server/datasetStore.ts
+frontend/lib/server/kaggle.ts
+frontend/lib/server/warehouse.ts
+services/analytics/src/bigdata/
+services/analytics/test/bigdata.test.ts
+services/analytics/test/experiments.test.ts
+.data/datasets/
+.data/experiments.json
+big_data_analytics/
+__pycache__/
+*.py[cod]
+*$py.class
+

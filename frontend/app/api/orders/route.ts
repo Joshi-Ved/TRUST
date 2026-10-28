@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
  */
 function mergeOrder(stored: Order | undefined, incoming: Order): Order {
   if (!stored) {
-    const { signature, verification, ...rest } = incoming;
+    const { signature, signedBy, verification, ...rest } = incoming;
     return { ...rest, status: incoming.status.type === "Approved" ? { type: "PaymentVerified" } : incoming.status };
   }
   let status = incoming.status;
@@ -26,6 +26,7 @@ function mergeOrder(stored: Order | undefined, incoming: Order): Order {
     campaign: stored.campaign ?? incoming.campaign,
     verification: stored.verification,
     signature: stored.signature,
+    signedBy: stored.signedBy,
     nonce: stored.nonce,
   };
 }

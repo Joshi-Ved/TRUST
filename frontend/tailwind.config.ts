@@ -47,18 +47,21 @@ const config: Config = {
         border: "var(--border)",
         input: "var(--input)",
         ring: "var(--ring)",
+        // Semantic remap: "cyan" is the single interactive blue, "emerald" is released/verified green.
+        // The names are kept so existing class names follow the new palette.
         emerald: {
-          DEFAULT: "#10b981",
-          400: "#34d399",
-          500: "#10b981",
-          600: "#059669",
+          DEFAULT: "#30d158",
+          300: "#86e8a0",
+          400: "#4cd964",
+          500: "#30d158",
+          600: "#248a3d",
         },
         cyan: {
-          DEFAULT: "#06b6d4",
-          300: "#67e8f9",
-          400: "#22d3ee",
-          500: "#06b6d4",
-          600: "#0891b2",
+          DEFAULT: "#0a84ff",
+          300: "#8fc5ff",
+          400: "#4da3ff",
+          500: "#0a84ff",
+          600: "#0064d1",
         },
       },
       borderRadius: {
@@ -67,8 +70,8 @@ const config: Config = {
         sm: "0.375rem",
       },
       fontFamily: {
-        sans: ["var(--font-inter)", "sans-serif"],
-        mono: ["var(--font-mono)", "monospace"],
+        sans: ["-apple-system", "BlinkMacSystemFont", "SF Pro Text", "var(--font-inter)", "system-ui", "sans-serif"],
+        mono: ["ui-monospace", "SF Mono", "Menlo", "Consolas", "monospace"],
       },
       animation: {
         "pulse-slow": "pulse 4s cubic-bezier(0.4, 0, 0.6, 1) infinite",

@@ -77,18 +77,13 @@ export default function AuditPage() {
 
       <main className="max-w-[1100px] w-full mx-auto px-6 py-12 space-y-10 flex-1">
         <div>
-          <div className="inline-flex items-center gap-2 text-xs font-mono text-cyan-400 mb-2 uppercase tracking-wider">
-            <Activity className="h-3.5 w-3.5" />
-            Independent Public Crawler
-          </div>
-          <h1 className="text-3xl font-bold text-white tracking-tight">Social Post Audit Engine</h1>
+          <h1 className="text-3xl font-bold text-white tracking-tight">Audit a post</h1>
           <p className="text-gray-400 mt-2 max-w-2xl text-sm leading-relaxed">
-            Directly extracts impression counts, likes, reposts, and author verification from host platform endpoints.
-            Evaluates engagement ratios, bot farm signatures, and enforces campaign contractual deliverables.
+            Paste a public post link to see its views, likes and reposts, and whether the numbers look genuine.
           </p>
 
           <div className="flex flex-wrap items-center gap-2 mt-4">
-            <span className="text-xs font-mono text-gray-500">Quick load demo:</span>
+            <span className="text-xs font-mono text-gray-400">Try an example:</span>
             {DEMO_SAMPLES.map((s) => (
               <button
                 key={s.label}
@@ -105,9 +100,9 @@ export default function AuditPage() {
         {/* Audit Request Form */}
         <form onSubmit={run} className="glass-panel p-6 sm:p-8 rounded-2xl border border-white/10 space-y-6">
           <div className="space-y-2">
-            <label className="text-xs font-mono text-gray-300 uppercase tracking-wider flex items-center justify-between">
+            <label className="text-xs font-mono text-gray-300   flex items-center justify-between">
               <span>Post URL (X / Twitter, YouTube, Instagram, TikTok)</span>
-              <span className="text-cyan-400 text-[11px] lowercase">must be public</span>
+              <span className="text-cyan-400 text-xs lowercase">must be public</span>
             </label>
             <input
               type="url"
@@ -121,7 +116,7 @@ export default function AuditPage() {
 
           <div className="grid sm:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <label className="text-xs font-mono text-gray-300 uppercase tracking-wider">Contracted Creator Handle</label>
+              <label className="text-xs font-mono text-gray-300  ">Contracted Creator Handle</label>
               <input
                 type="text"
                 value={handle}
@@ -132,7 +127,7 @@ export default function AuditPage() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-mono text-gray-300 uppercase tracking-wider">Claimed Minimum Impressions</label>
+              <label className="text-xs font-mono text-gray-300  ">Claimed Minimum Impressions</label>
               <input
                 type="text"
                 value={claimed}
@@ -145,7 +140,7 @@ export default function AuditPage() {
 
           <div className="grid sm:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <label className="text-xs font-mono text-gray-300 uppercase tracking-wider">Required Hashtags (comma separated)</label>
+              <label className="text-xs font-mono text-gray-300  ">Required Hashtags (comma separated)</label>
               <input
                 type="text"
                 value={tags}
@@ -156,7 +151,7 @@ export default function AuditPage() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-mono text-gray-300 uppercase tracking-wider">Required Mentions</label>
+              <label className="text-xs font-mono text-gray-300  ">Required Mentions</label>
               <input
                 type="text"
                 value={mentions}
@@ -175,7 +170,7 @@ export default function AuditPage() {
             <button
               type="submit"
               disabled={loading}
-              className="flex items-center gap-2 px-6 py-2.5 rounded-lg bg-cyan-500 text-gray-950 font-semibold text-xs tracking-wide uppercase hover:bg-cyan-400 hover:shadow-[0_0_20px_rgba(6,182,212,0.4)] disabled:opacity-50 transition-all font-mono"
+              className="flex items-center gap-2 px-6 py-2.5 rounded-lg bg-cyan-500 text-gray-950 font-semibold text-xs   hover:bg-cyan-400 disabled:opacity-50 transition-all font-mono"
             >
               <Search className="h-4 w-4" />
               {loading ? "Crawling & Auditing..." : "Execute Post Audit"}
@@ -195,7 +190,7 @@ export default function AuditPage() {
 
         {report && (
           <div className="space-y-4">
-            <div className="text-xs font-mono text-gray-400 uppercase tracking-wider">
+            <div className="text-xs font-mono text-gray-400  ">
               Cryptographic Audit Certificate Generated
             </div>
             <AuditReport report={report} />

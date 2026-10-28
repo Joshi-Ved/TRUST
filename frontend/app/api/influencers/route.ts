@@ -3,13 +3,41 @@ import { getAddress, isAddress, verifyMessage } from "ethers";
 import { REGISTRATION_TTL_MS, ownershipCode, registrationMessage } from "@/lib/creatorRegistration";
 import { fetchProfile, scanPosts, type ScanPlatform } from "@/lib/audit/profile";
 import { detectNiche, nicheById } from "@/lib/ai/niches";
+import { canisterEnabled, readCanisterCreators, syncCreatorToCanister } from "@/lib/server/canisterBridge";
+import type { InfluencerProfile } from "@/lib/icp-agent";
 import { PLATFORM_LABEL, profileFromScan, readInfluencers, removeInfluencer, upsertInfluencer } from "@/lib/server/influencerStore";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+let canisterCache: { at: number; byAddress: Map<string, InfluencerProfile> } | null = null;
+
+/** Overlays the canister's stored metrics (the on-chain source of truth) onto the locally known creators. */
+async function withCanisterMetrics(list: InfluencerProfile[]): Promise<InfluencerProfile[]> {
+  if (!canisterEnabled()) return list;
+  try {
+    if (!canisterCache || Date.now() - canisterCache.at > 30_000) {
+      const remote = await readCanisterCreators();
+      canisterCache = { at: Date.now(), byAddress: new Map(remote.map((r) => [r.evmAddress.toLowerCase(), r])) };
+    }
+    return list.map((inf) => {
+      const r = canisterCache!.byAddress.get(inf.evmAddress.toLowerCase());
+      if (!r) return inf;
+      return {
+        ...inf,
+        followers: r.followers,
+        engagementRateBps: r.engagementRateBps,
+        botScorePct: r.botScorePct,
+        verified: inf.verified ? { ...inf.verified, source: "icp-canister" as const } : inf.verified,
+      };
+    });
+  } catch {
+    return list; // canister unreachable: show the locally stored numbers
+  }
+}
+
 export async function GET() {
-  return NextResponse.json(await readInfluencers());
+  return NextResponse.json(await withCanisterMetrics(await readInfluencers()));
 }
 
 /**
@@ -61,7 +89,16 @@ export async function POST(req: Request) {
       );
     }
     const niche = nicheById(body.niche) ?? detectNiche(posts.map((p) => p.text));
-    const inf = { ...profileFromScan(profile, evmAddress, posts), niche: niche?.id };
+    let inf: InfluencerProfile = { ...profileFromScan(profile, evmAddress, posts), niche: niche?.id };
+    if (canisterEnabled()) {
+      try {
+        await syncCreatorToCanister(inf);
+        inf = { ...inf, canisterSync: { at: Date.now(), ok: true } };
+        canisterCache = null;
+      } catch (e: any) {
+        inf = { ...inf, canisterSync: { at: Date.now(), ok: false, error: e?.message || String(e) } };
+      }
+    }
     await upsertInfluencer(inf);
     return NextResponse.json(inf);
   } catch (e: any) {

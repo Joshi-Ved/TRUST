@@ -2,7 +2,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import type { AuditReport, Snapshot } from "./types";
 
-// Dev/self-hosted persistence. Swap for Postgres (services/crawler/prisma) when deploying multi-instance.
+// Dev/self-hosted persistence. Single persistence layer for the app; replace with a shared database when deploying multi-instance.
 const FILE = path.join(process.cwd(), ".data", "audits.json");
 const MAX = 500;
 

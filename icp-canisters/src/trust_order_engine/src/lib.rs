@@ -25,6 +25,8 @@ struct StableState {
     evm_rpc_url: String,
     key_name: String,
     admin: Principal,
+    /// Server principal allowed to do admin work (order mirroring, metrics, signing). Optional so old stable state still decodes.
+    operator: Option<Principal>,
 }
 
 thread_local! {
@@ -34,6 +36,12 @@ thread_local! {
     static EVM_RPC_URL: RefCell<String> = RefCell::new("https://ethereum-sepolia-rpc.publicnode.com".to_string());
     static KEY_NAME: RefCell<String> = RefCell::new("dfx_test_key".to_string());
     static ADMIN: RefCell<Principal> = RefCell::new(Principal::anonymous());
+    static OPERATOR: RefCell<Option<Principal>> = RefCell::new(None);
+}
+
+/// Admin or the operator principal the TRUST server calls with.
+fn is_privileged(caller: Principal) -> bool {
+    ADMIN.with(|a| *a.borrow() == caller) || OPERATOR.with(|o| *o.borrow() == Some(caller))
 }
 
 #[init]
@@ -51,6 +59,7 @@ fn pre_upgrade() {
         evm_rpc_url: EVM_RPC_URL.with(|r| r.borrow().clone()),
         key_name: KEY_NAME.with(|k| k.borrow().clone()),
         admin: ADMIN.with(|a| *a.borrow()),
+        operator: OPERATOR.with(|o| *o.borrow()),
     };
     if let Err(e) = ic_cdk::storage::stable_save((state,)) {
         ic_cdk::trap(&format!("Failed to save state to stable memory: {:?}", e));
@@ -67,6 +76,7 @@ fn post_upgrade() {
             EVM_RPC_URL.with(|r| *r.borrow_mut() = state.evm_rpc_url);
             KEY_NAME.with(|k| *k.borrow_mut() = state.key_name);
             ADMIN.with(|a| *a.borrow_mut() = state.admin);
+            OPERATOR.with(|o| *o.borrow_mut() = state.operator);
         }
         Err(_) => {
             seed_influencer_profiles();
@@ -317,7 +327,7 @@ pub async fn approve_and_release(
     verifying_contract: String,
 ) -> Result<SettlementSignatureResponse, String> {
     let caller = ic_cdk::caller();
-    let is_admin = ADMIN.with(|a| *a.borrow() == caller);
+    let is_admin = is_privileged(caller);
 
     let mut order = ORDERS.with(|orders| {
         orders.borrow().get(&order_id).cloned().ok_or_else(|| "Order not found".to_string())
@@ -450,7 +460,7 @@ pub fn update_influencer_metrics(
     engagement_rate_bps: u32,
     bot_score_pct: u8,
 ) -> Result<bool, String> {
-    if !ADMIN.with(|a| *a.borrow() == ic_cdk::caller()) {
+    if !is_privileged(ic_cdk::caller()) {
         return Err("Only the canister admin can update metrics".to_string());
     }
     if bot_score_pct > 100 {
@@ -464,6 +474,53 @@ pub fn update_influencer_metrics(
         profile.followers = followers;
         profile.engagement_rate_bps = engagement_rate_bps;
         profile.bot_score_pct = bot_score_pct;
+        Ok(true)
+    })
+}
+
+/// Admin-only: authorise the TRUST server's principal to mirror orders, push metrics and request settlement signatures.
+#[update]
+#[candid_method(update)]
+pub fn set_operator(operator: Principal) -> Result<(), String> {
+    if !ADMIN.with(|a| *a.borrow() == ic_cdk::caller()) {
+        return Err("Only the canister admin can set the operator".to_string());
+    }
+    OPERATOR.with(|o| *o.borrow_mut() = Some(operator));
+    Ok(())
+}
+
+/// Admin/operator: register or refresh a creator profile (creators onboard through the web app, not at canister init).
+#[update]
+#[candid_method(update)]
+pub fn upsert_influencer(
+    evm_address: String,
+    handle: String,
+    platform: String,
+    followers: u64,
+    avg_views: u64,
+    engagement_rate_bps: u32,
+    bot_score_pct: u8,
+) -> Result<bool, String> {
+    if !is_privileged(ic_cdk::caller()) {
+        return Err("Only the canister admin or operator can register creators".to_string());
+    }
+    if bot_score_pct > 100 {
+        return Err("bot_score_pct must be 0-100".to_string());
+    }
+    INFLUENCERS.with(|infs| {
+        infs.borrow_mut().insert(
+            evm_address.to_lowercase(),
+            InfluencerProfile {
+                principal: Principal::anonymous(),
+                evm_address: evm_address.to_lowercase(),
+                handle,
+                platform,
+                followers,
+                avg_views,
+                engagement_rate_bps,
+                bot_score_pct,
+            },
+        );
         Ok(true)
     })
 }

@@ -1,7 +1,7 @@
 import { promises as fs } from "fs";
 import path from "path";
 
-// Dev/self-hosted persistence in frontend/.data/. Swap for Postgres (services/crawler/prisma) when deploying multi-instance.
+// Dev/self-hosted persistence in frontend/.data/. Single persistence layer for the app; replace with a shared database when deploying multi-instance.
 const DIR = path.join(process.cwd(), ".data");
 
 // Serialise writes per file so concurrent requests cannot interleave read-modify-write cycles.

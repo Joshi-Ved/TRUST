@@ -58,19 +58,7 @@ jobs:
         run: npm ci
       - name: Run Analytics Tests
         run: node -r ./contracts/node_modules/ts-node/register ./services/analytics/test/anomalyDetector.test.ts
-
-  backend:
-    name: Backend Typecheck
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Use Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: Install dependencies
-        working-directory: ./backend
-        run: npm install
-      - name: Typecheck
-        working-directory: ./backend
-        run: npx tsc --noEmit
+      - name: Run Big Data Tests
+        run: node -r ./contracts/node_modules/ts-node/register ./services/analytics/test/bigdata.test.ts
+      - name: Run Dataset & Experiment Tests
+        run: node -r ./contracts/node_modules/ts-node/register ./services/analytics/test/experiments.test.ts

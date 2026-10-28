@@ -23,7 +23,6 @@ TRUST/
 │   │       │   └── types.rs
 │   ├── dfx.json
 │   └── trust_canister.did
-├── backend/                    # Off-chain indexing, persistence & metadata
 │   ├── prisma/
 │   │   └── schema.prisma       # PostgreSQL schema (Influencer, Order, AuditReport)
 │   ├── src/
@@ -35,10 +34,16 @@ TRUST/
 │   └── analytics/              # Influencer authenticity & anomaly detection service
 │       ├── src/
 │       │   ├── anomalyDetector.ts # Shannon entropy vocabulary & bot detection
-│       │   ├── canisterSync.ts    # Syncs verified metrics to ICP canister
+│       │   ├── bigdata/           # HDFS, Sqoop, Hadoop MapReduce, and Apache Hive engine
+│       │   │   ├── hdfs.ts        # Distributed filesystem namespace & partition manager
+│       │   │   ├── sqoop.ts       # RDBMS <-> HDFS bi-directional import/export engine
+│       │   │   ├── mapreduce.ts   # Distributed MapReduce computation framework
+│       │   │   ├── hive.ts        # Hive Metastore & HiveQL query execution engine
+│       │   │   └── cli.ts         # Unified Big Data CLI runner
 │       │   └── index.ts           # CLI runner & scheduler
 │       ├── test/
-│       │   └── anomalyDetector.test.ts
+│       │   ├── anomalyDetector.test.ts
+│       │   └── bigdata.test.ts    # HDFS, Sqoop, MapReduce, and Hive integration tests
 │       ├── package.json
 │       └── tsconfig.json
 ├── frontend/                   # Next.js 16 App Router Interface
@@ -57,7 +62,8 @@ TRUST/
 │   ├── lib/
 │   │   ├── chain.ts            # Ethers v6 contract bindings (approve, deposit, release, refund)
 │   │   ├── contracts.ts        # ABI definitions
-│   │   ├── icp-agent.ts        # ICP Agent types & state models
+│   │   ├── icp-agent.ts        # Shared order/creator types & demo seed data
+│   │   └── server/canisterBridge.ts  # Server-side ICP canister client (order mirroring, t-ECDSA voucher, creator registry)
 │   │   └── audit/              # Crawler fetchers (X, YouTube, TikTok) & analyzer
 │   ├── styles/
 │   │   └── globals.css         # Dark cyberpunk/fintech protocol tokens (#07090e, cyan, emerald)
@@ -89,19 +95,51 @@ npm run dev         # Starts Next.js server on http://localhost:3000
 ```
 Visit [http://localhost:3000](http://localhost:3000) to access the landing page, [http://localhost:3000/advertiser](http://localhost:3000/advertiser) for the Advertiser Portal, and [http://localhost:3000/influencer](http://localhost:3000/influencer) for Creator Studio.
 
-### 3. Analytics Service
+### 3. Analytics Service & Big Data Pipeline (Hadoop, Sqoop, Hive)
 ```bash
 cd services/analytics
-npm test            # Runs anomaly detection & entropy unit tests
-npm start           # Executes batch creator audit & canister metric sync
+npm test            # Runs anomaly detection & Big Data (HDFS, Sqoop, MapReduce, Hive) tests
+npm run sqoop:import -- --table influencers -m 4    # Imports relational tables into HDFS splits
+npm run hadoop:mr                                  # Runs distributed Shannon entropy MapReduce job
+npm run hive:query -- "SHOW TABLES"                # Runs HiveQL query against data warehouse
+npm run hive:query -- "SELECT handle, AVG(views), SUM(likes) FROM social_engagements GROUP BY handle"
+npm run hdfs:ls /user/trust/warehouse              # Lists HDFS data lake partitions
 ```
 
-### 4. ICP Canister (Optional for local dfx)
+Run the analytics against live data (the app must be running; `ANALYTICS_API_KEY` must match the app's):
+```bash
+cd services/analytics
+TRUST_API_URL=http://localhost:3000 ANALYTICS_API_KEY=... ANALYTICS_INTERVAL_MIN=60 npm start
+```
+It pulls every registered creator's recent public posts from `GET /api/analytics/feed`, scores authenticity, and reports back to
+`POST /api/analytics/metrics`. The app stores the result (advertiser discovery shows it as "verified") and, when the canister is
+configured, pushes it to the canister registry. In the app, the Sqoop console imports the real `influencers`, `orders` and `audits`
+tables from `frontend/.data` into HDFS and registers them in Hive as `app_influencers`, `app_orders`, `app_audits`; a Sqoop export
+writes analytics columns (`botScorePct`) back to registered creators. The HDFS/Sqoop/MapReduce/Hive engines have a single
+implementation in `services/analytics/src/bigdata`, imported by the frontend.
+
+**Bring your own data (Kaggle).** The Data page's *Datasets* tab ingests a real CSV: either download from Kaggle by slug
+(`owner/dataset-name`, using `KAGGLE_USERNAME`/`KAGGLE_KEY` or `KAGGLE_API_TOKEN` on the server, `~/.kaggle/kaggle.json`, or
+credentials typed into the form and never stored) or upload a CSV/zip. Columns are typed automatically, rows are written to HDFS
+part-files, registered in Hive as `ds_<name>`, and saved under `frontend/.data/datasets` so they survive restarts. The
+*Experiments* tab then runs a column profile, a logistic-regression classifier (train/test split, accuracy vs. baseline,
+precision/recall/F1/AUC, confusion matrix, loss curve) or k-means clustering as iterative MapReduce-style jobs, and keeps a run history
+in `frontend/.data/experiments.json`. Large files are capped at 200,000 rows by default.
+
+### 4. ICP Canister (settlement signer)
 ```bash
 cd icp-canisters
 dfx start --background
 dfx deploy
+dfx canister call trust_order_engine get_evm_signer_address   # deploy TrustEscrow with this as ICP_SIGNER_ADDRESS
+dfx canister call trust_order_engine set_operator '(principal "<principal printed by GET /api/icp/status>")'
 ```
+Then set in `frontend/.env.local`: `ICP_CANISTER_ID`, `ICP_HOST` (e.g. `http://127.0.0.1:4943` locally), and `ICP_OPERATOR_SEED_HEX`
+(32 random bytes of hex; it derives the server's operator principal). With those set, `/api/verify-release` mirrors the order into the
+canister and returns the canister's t-ECDSA voucher (`signedBy: "icp-canister"`). Without them the app uses a clearly labelled local
+dev signer (`signedBy: "dev-wallet"`), which is refused in production. `canister.verify_payment` makes an HTTPS outcall to the EVM RPC,
+so for a local Hardhat chain keep `SETTLEMENT_SIGNER=dev`; on Sepolia use the canister. `GET /api/icp/status` reports which signer is active
+and whether the canister's key matches the escrow's trusted signer.
 
 ## Security Model
 - **Non-Custodial Escrow**: Funds are locked directly in `TrustEscrow.sol`. Neither advertiser nor influencer can arbitrarily withdraw without satisfying the milestone conditions.

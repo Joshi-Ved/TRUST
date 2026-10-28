@@ -11,6 +11,10 @@ export interface InfluencerProfile {
   niche?: string;
   /** Set for creators added through the registry; their stats come from a live profile scan. */
   registered?: { addedAt: number; profileUrl: string; scannedAt: number; postsSampled: number };
+  /** Result of the analytics service's last authenticity run on this creator's recent posts. */
+  verified?: { at: number; authenticityScore: number; botRiskPercent: number; commentEntropy: number; projectedRomiMultiplier: number; source: "analytics-service" | "icp-canister" };
+  /** Last time these stats were pushed to the ICP canister registry (undefined = never / canister not configured). */
+  canisterSync?: { at: number; ok: boolean; error?: string };
 }
 
 /** The outcome the advertiser pays for. Checked by /api/verify-release before any payout is signed. */
@@ -51,6 +55,9 @@ export type OrderStatus =
   | { type: "Disputed"; reason: string }
   | { type: "Refunded" };
 
+/** Who produced the release voucher: the ICP canister's threshold key, or the local dev wallet stand-in. */
+export type SignedBy = "icp-canister" | "dev-wallet";
+
 export interface Order {
   orderId: string;
   evmTxHash: string;
@@ -62,6 +69,7 @@ export interface Order {
   nonce: number;
   onChain?: boolean; // true when funded via a real TrustEscrow deposit
   signature?: string; // settlement signature from the ICP canister (t-ECDSA)
+  signedBy?: SignedBy;
   campaign?: CampaignTerms;
   verification?: VerificationResult;
 }

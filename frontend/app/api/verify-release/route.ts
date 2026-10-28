@@ -10,13 +10,12 @@ import { saveReport, snapshotsFor } from "@/lib/audit/store";
 import type { AuditReport, Snapshot } from "@/lib/audit/types";
 import { readInfluencers, scanPlatformOf } from "@/lib/server/influencerStore";
 import { patchOrder, readOrders } from "@/lib/server/orderStore";
-import { signRelease } from "@/lib/server/settlementSigner";
+import { issueSettlement, type Settlement } from "@/lib/server/settlementSigner";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const ESCROW_FUNDED = 1; // TrustEscrow.EscrowStatus.Funded
-const RELEASE_NONCE = 1; // one release per order; the contract also refuses a second release of the same deposit
 // For now the campaign hashtag is preferred, not required. Set true to only accept posts tagged #<hashtag>.
 const REQUIRE_HASHTAG = false;
 
@@ -59,12 +58,15 @@ export async function POST(req: Request) {
     try {
       const escrow = new Contract(CHAIN.escrow, TRUST_ESCROW_ABI, new JsonRpcProvider(RPC_URL, CHAIN.chainId, { staticNetwork: true }));
       const d = await escrow.getEscrowDetails(toOrderIdBytes32(order.orderId));
+      if (Number(d.status) === 0) {
+        return fail("No escrow deposit exists on-chain for this order. The local chain was probably restarted or redeployed after it was created, so create a new order and fund it again.", 409);
+      }
       if (Number(d.status) !== ESCROW_FUNDED) return fail("The escrow deposit is not in the Funded state (already released or refunded).", 409);
       if (String(d.influencer).toLowerCase() !== order.influencerAddress.toLowerCase()) {
         return fail("The on-chain beneficiary does not match this order's creator.", 409);
       }
       amount = BigInt(d.amount);
-      lockedAt = Number(d.lockTimestamp) * 1000;
+      lockedAt = Math.min(order.createdAt || Infinity, Number(d.lockTimestamp) * 1000);
     } catch (e: any) {
       return fail(`Could not read the escrow on-chain: ${e?.shortMessage || e?.message}`, 502);
     }
@@ -140,17 +142,25 @@ export async function POST(req: Request) {
     reportHash: best?.reportHash,
   };
 
-  let signature: string | undefined;
+  let settlement: Settlement | undefined;
   if (winner && order.onChain) {
     try {
-      signature = await signRelease(toOrderIdBytes32(order.orderId), order.influencerAddress, amount, BigInt(RELEASE_NONCE));
+      settlement = await issueSettlement({
+        order,
+        orderIdBytes32: toOrderIdBytes32(order.orderId),
+        amount,
+        proofUrl: s!.url,
+        platform: creator.platform,
+      });
     } catch (e: any) {
       return fail(e?.message || "Settlement signer unavailable", 500);
     }
   }
 
   const updated = await patchOrder(orderId, (o): Order =>
-    winner ? { ...o, status: { type: "Approved" }, signature, nonce: RELEASE_NONCE, verification } : { ...o, verification }
+    winner
+      ? { ...o, status: { type: "Approved" }, signature: settlement?.signature, signedBy: settlement?.signedBy, nonce: settlement?.nonce ?? o.nonce, verification }
+      : { ...o, verification }
   );
   return NextResponse.json({ order: updated.find((o) => o.orderId === orderId), verification, report: best ?? null });
 }

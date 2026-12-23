@@ -27,6 +27,9 @@ struct StableState {
     admin: Principal,
     /// Server principal allowed to do admin work (order mirroring, metrics, signing). Optional so old stable state still decodes.
     operator: Option<Principal>,
+    /// Chain and escrow contract vouchers are signed for. Optional so old stable state still decodes.
+    chain_id: Option<u64>,
+    escrow_address: Option<String>,
 }
 
 thread_local! {
@@ -37,17 +40,36 @@ thread_local! {
     static KEY_NAME: RefCell<String> = RefCell::new("dfx_test_key".to_string());
     static ADMIN: RefCell<Principal> = RefCell::new(Principal::anonymous());
     static OPERATOR: RefCell<Option<Principal>> = RefCell::new(None);
+    static CHAIN_ID: RefCell<Option<u64>> = RefCell::new(None);
+    static ESCROW_ADDRESS: RefCell<Option<String>> = RefCell::new(None);
 }
 
-/// Admin or the operator principal the TRUST server calls with.
+/// TrustEscrow stores order ids as bytes32 strings, which hold at most 31 characters.
+const MAX_ORDER_ID_LEN: usize = 31;
+
+/// Admin or the operator principal the TRUST server calls with. The anonymous principal is never privileged.
 fn is_privileged(caller: Principal) -> bool {
-    ADMIN.with(|a| *a.borrow() == caller) || OPERATOR.with(|o| *o.borrow() == Some(caller))
+    caller != Principal::anonymous()
+        && (ADMIN.with(|a| *a.borrow() == caller) || OPERATOR.with(|o| *o.borrow() == Some(caller)))
+}
+
+/// Ethereum addresses passed as text prove nothing about the caller, so every state change is limited to
+/// the server, which has already checked the wallet signature of whoever asked for it.
+fn require_privileged() -> Result<(), String> {
+    if is_privileged(ic_cdk::caller()) {
+        Ok(())
+    } else {
+        Err("Only the canister admin or operator can do this".to_string())
+    }
+}
+
+fn is_admin(caller: Principal) -> bool {
+    caller != Principal::anonymous() && ADMIN.with(|a| *a.borrow() == caller)
 }
 
 #[init]
 fn init() {
     ADMIN.with(|a| *a.borrow_mut() = ic_cdk::caller());
-    seed_influencer_profiles();
 }
 
 #[pre_upgrade]
@@ -60,6 +82,8 @@ fn pre_upgrade() {
         key_name: KEY_NAME.with(|k| k.borrow().clone()),
         admin: ADMIN.with(|a| *a.borrow()),
         operator: OPERATOR.with(|o| *o.borrow()),
+        chain_id: CHAIN_ID.with(|c| *c.borrow()),
+        escrow_address: ESCROW_ADDRESS.with(|e| e.borrow().clone()),
     };
     if let Err(e) = ic_cdk::storage::stable_save((state,)) {
         ic_cdk::trap(&format!("Failed to save state to stable memory: {:?}", e));
@@ -77,81 +101,38 @@ fn post_upgrade() {
             KEY_NAME.with(|k| *k.borrow_mut() = state.key_name);
             ADMIN.with(|a| *a.borrow_mut() = state.admin);
             OPERATOR.with(|o| *o.borrow_mut() = state.operator);
+            CHAIN_ID.with(|c| *c.borrow_mut() = state.chain_id);
+            ESCROW_ADDRESS.with(|e| *e.borrow_mut() = state.escrow_address);
         }
-        Err(_) => {
-            seed_influencer_profiles();
-        }
+        // Trapping rolls the upgrade back. Carrying on would wipe every order and leave no admin.
+        Err(e) => ic_cdk::trap(&format!("Could not restore state, upgrade cancelled: {}", e)),
     }
-}
-
-fn seed_influencer_profiles() {
-    INFLUENCERS.with(|infs| {
-        let mut map = infs.borrow_mut();
-        if map.is_empty() {
-            let sample_profiles = vec![
-                InfluencerProfile {
-                    principal: Principal::anonymous(),
-                    evm_address: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8".to_string(),
-                    handle: "@satoshi_vibes".to_string(),
-                    platform: "X / Twitter".to_string(),
-                    followers: 245_000,
-                    avg_views: 68_500,
-                    engagement_rate_bps: 420, // 4.2%
-                    bot_score_pct: 3,
-                },
-                InfluencerProfile {
-                    principal: Principal::anonymous(),
-                    evm_address: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC".to_string(),
-                    handle: "@defi_builder".to_string(),
-                    platform: "YouTube".to_string(),
-                    followers: 128_000,
-                    avg_views: 45_000,
-                    engagement_rate_bps: 650, // 6.5%
-                    bot_score_pct: 1,
-                },
-                InfluencerProfile {
-                    principal: Principal::anonymous(),
-                    evm_address: "0x90F79bf6EB2c4f870365E785982E1f101E93b906".to_string(),
-                    handle: "@eth_narratives".to_string(),
-                    platform: "TikTok".to_string(),
-                    followers: 512_000,
-                    avg_views: 180_000,
-                    engagement_rate_bps: 810, // 8.1%
-                    bot_score_pct: 4,
-                },
-                InfluencerProfile {
-                    principal: Principal::anonymous(),
-                    evm_address: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65".to_string(),
-                    handle: "@zk_lens".to_string(),
-                    platform: "Instagram".to_string(),
-                    followers: 89_000,
-                    avg_views: 32_000,
-                    engagement_rate_bps: 510, // 5.1%
-                    bot_score_pct: 2,
-                },
-            ];
-
-            for p in sample_profiles {
-                map.insert(p.evm_address.to_lowercase(), p);
-            }
-        }
-    });
 }
 
 // -----------------------------------------------------------------------------
 // State Machine Updates
 // -----------------------------------------------------------------------------
 
-#[update]
-#[candid_method(update)]
-pub fn initiate_order(args: CreateOrderArgs) -> Result<Order, String> {
+fn validate_order_args(args: &CreateOrderArgs) -> Result<(), String> {
     if args.order_id.trim().is_empty() {
         return Err("order_id cannot be empty".to_string());
+    }
+    if args.order_id.len() > MAX_ORDER_ID_LEN {
+        return Err(format!("order_id must be at most {} bytes", MAX_ORDER_ID_LEN));
     }
     if args.amount_usdc_raw == 0 {
         return Err("Deposit amount must be > 0".to_string());
     }
+    parse_evm_address(&args.advertiser_address)?;
+    parse_evm_address(&args.influencer_address)?;
+    Ok(())
+}
 
+#[update]
+#[candid_method(update)]
+pub fn initiate_order(args: CreateOrderArgs) -> Result<Order, String> {
+    validate_order_args(&args)?;
+    require_privileged()?;
     let created_at = ic_cdk::api::time();
     let order = Order {
         order_id: args.order_id.clone(),
@@ -177,6 +158,8 @@ pub fn initiate_order(args: CreateOrderArgs) -> Result<Order, String> {
 #[update]
 #[candid_method(update)]
 pub async fn verify_payment(order_id: String) -> Result<Order, String> {
+    require_privileged()?;
+    let (_, escrow_address) = settlement_target()?;
     let mut order = ORDERS.with(|orders| {
         orders.borrow().get(&order_id).cloned().ok_or_else(|| "Order not found".to_string())
     })?;
@@ -221,7 +204,7 @@ pub async fn verify_payment(order_id: String) -> Result<Order, String> {
         url: rpc_url,
         method: HttpMethod::POST,
         body: Some(body),
-        max_response_bytes: Some(4096),
+        max_response_bytes: Some(16_384),
         transform: Some(TransformContext::from_name(
             "transform_http_response".to_string(),
             vec![],
@@ -242,6 +225,8 @@ pub async fn verify_payment(order_id: String) -> Result<Order, String> {
 
                 let status_hex = result["status"].as_str().unwrap_or("0x0");
                 if status_hex == "0x1" {
+                    // A successful transaction is not enough: it must be this order's deposit into our escrow.
+                    receipt_funds_order(result, &escrow_address, &order)?;
                     order.status = OrderStatus::PaymentVerified;
                     ORDERS.with(|orders| {
                         orders.borrow_mut().insert(order.order_id.clone(), order.clone());
@@ -271,6 +256,7 @@ pub fn transform_http_response(raw: TransformArgs) -> HttpResponse {
 #[update]
 #[candid_method(update)]
 pub fn accept_order(order_id: String, influencer_address: String) -> Result<Order, String> {
+    require_privileged()?;
     ORDERS.with(|orders| {
         let mut map = orders.borrow_mut();
         let order = map.get_mut(&order_id).ok_or_else(|| "Order not found".to_string())?;
@@ -291,6 +277,7 @@ pub fn accept_order(order_id: String, influencer_address: String) -> Result<Orde
 #[update]
 #[candid_method(update)]
 pub fn submit_proof(args: SubmitProofArgs, caller_address: String) -> Result<Order, String> {
+    require_privileged()?;
     if args.live_url.trim().is_empty() {
         return Err("Proof live URL cannot be empty".to_string());
     }
@@ -326,33 +313,38 @@ pub async fn approve_and_release(
     chain_id: u64,
     verifying_contract: String,
 ) -> Result<SettlementSignatureResponse, String> {
-    let caller = ic_cdk::caller();
-    let is_admin = is_privileged(caller);
+    require_privileged()?;
 
-    let mut order = ORDERS.with(|orders| {
-        orders.borrow().get(&order_id).cloned().ok_or_else(|| "Order not found".to_string())
+    // Sign only for the configured deployment, never for a chain or contract named by the caller.
+    let (configured_chain, configured_escrow) = settlement_target()?;
+    if chain_id != configured_chain || verifying_contract.to_lowercase() != configured_escrow {
+        return Err("chain_id and verifying_contract do not match the configured TrustEscrow deployment".to_string());
+    }
+
+    // The nonce is stored before the first await, so concurrent calls for one order get the same voucher.
+    // Repeating the call for an Approved order re-signs that voucher, which recovers a lost response.
+    let order = ORDERS.with(|orders| {
+        let mut map = orders.borrow_mut();
+        let order = map.get_mut(&order_id).ok_or_else(|| "Order not found".to_string())?;
+        if order.advertiser_address.to_lowercase() != advertiser_address.to_lowercase() {
+            return Err("Advertiser does not match this order".to_string());
+        }
+        match order.status {
+            OrderStatus::ProofSubmitted { .. } => {
+                order.nonce = NONCE_COUNTER.with(|cnt| {
+                    let mut c = cnt.borrow_mut();
+                    let val = *c;
+                    *c += 1;
+                    val
+                });
+                order.status = OrderStatus::Approved;
+            }
+            OrderStatus::Approved => {}
+            _ => return Err("Order does not have proof submitted for approval".to_string()),
+        }
+        Ok(order.clone())
     })?;
-
-    // Access control: only the campaign advertiser or canister admin may approve
-    if !is_admin && order.advertiser_address.to_lowercase() != advertiser_address.to_lowercase() {
-        return Err("Only the campaign advertiser or admin can approve content".to_string());
-    }
-
-    match order.status {
-        OrderStatus::ProofSubmitted { .. } => {},
-        _ => return Err("Order does not have proof submitted for approval".to_string()),
-    }
-
-    // Allocate single-use nonce
-    let assigned_nonce = NONCE_COUNTER.with(|cnt| {
-        let mut c = cnt.borrow_mut();
-        let val = *c;
-        *c += 1;
-        val
-    });
-
-    order.nonce = assigned_nonce;
-    order.status = OrderStatus::Approved;
+    let assigned_nonce = order.nonce;
 
     // Calculate EIP-712 Hash matching TrustEscrow.sol
     // RELEASE_TYPEHASH = keccak256("ReleasePayout(bytes32 orderId,address influencer,uint256 amount,uint256 nonce)")
@@ -364,12 +356,7 @@ pub async fn approve_and_release(
     let len = raw_bytes.len().min(32);
     order_id_bytes[..len].copy_from_slice(&raw_bytes[..len]);
 
-    // Parse influencer address into 20 bytes
-    let clean_addr = order.influencer_address.trim_start_matches("0x");
-    let addr_bytes = hex::decode(clean_addr).map_err(|_| "Invalid influencer address hex".to_string())?;
-    if addr_bytes.len() != 20 {
-        return Err("Influencer address must be 20 bytes".to_string());
-    }
+    let addr_bytes = parse_evm_address(&order.influencer_address)?;
     let mut influencer_padded = [0u8; 32];
     influencer_padded[12..32].copy_from_slice(&addr_bytes);
 
@@ -390,11 +377,7 @@ pub async fn approve_and_release(
     let version_hash = keccak256(b"1.0.0");
     let chain_id_u256 = u64_to_u256_be(chain_id);
 
-    let clean_contract = verifying_contract.trim_start_matches("0x");
-    let contract_bytes = hex::decode(clean_contract).map_err(|_| "Invalid verifying contract hex".to_string())?;
-    if contract_bytes.len() != 20 {
-        return Err("Verifying contract must be 20 bytes".to_string());
-    }
+    let contract_bytes = parse_evm_address(&configured_escrow)?;
     let mut contract_padded = [0u8; 32];
     contract_padded[12..32].copy_from_slice(&contract_bytes);
 
@@ -428,10 +411,6 @@ pub async fn approve_and_release(
     let public_key = settlement_public_key().await?;
     let signature = to_evm_signature(&digest, &sign_res.signature, &public_key)?;
     let signature_hex = format!("0x{}", hex::encode(signature));
-
-    ORDERS.with(|orders| {
-        orders.borrow_mut().insert(order.order_id.clone(), order.clone());
-    });
 
     Ok(SettlementSignatureResponse {
         order_id: order.order_id,
@@ -482,10 +461,35 @@ pub fn update_influencer_metrics(
 #[update]
 #[candid_method(update)]
 pub fn set_operator(operator: Principal) -> Result<(), String> {
-    if !ADMIN.with(|a| *a.borrow() == ic_cdk::caller()) {
+    if !is_admin(ic_cdk::caller()) {
         return Err("Only the canister admin can set the operator".to_string());
     }
+    if operator == Principal::anonymous() {
+        return Err("The anonymous principal cannot be the operator".to_string());
+    }
     OPERATOR.with(|o| *o.borrow_mut() = Some(operator));
+    Ok(())
+}
+
+/// Admin-only: which chain and TrustEscrow contract this canister settles for, and how it reaches them.
+/// Nothing can be verified or signed until this is set. key_name: dfx_test_key locally, key_1 on mainnet.
+#[update]
+#[candid_method(update)]
+pub fn set_settlement_config(config: SettlementConfig) -> Result<(), String> {
+    if !is_admin(ic_cdk::caller()) {
+        return Err("Only the canister admin can change the settlement config".to_string());
+    }
+    if config.chain_id == 0 {
+        return Err("chain_id must be > 0".to_string());
+    }
+    if !config.evm_rpc_url.starts_with("https://") {
+        return Err("evm_rpc_url must use https".to_string());
+    }
+    parse_evm_address(&config.escrow_address)?;
+    CHAIN_ID.with(|c| *c.borrow_mut() = Some(config.chain_id));
+    ESCROW_ADDRESS.with(|e| *e.borrow_mut() = Some(config.escrow_address.to_lowercase()));
+    EVM_RPC_URL.with(|u| *u.borrow_mut() = config.evm_rpc_url);
+    KEY_NAME.with(|k| *k.borrow_mut() = config.key_name);
     Ok(())
 }
 
@@ -550,6 +554,55 @@ pub fn list_influencers() -> Vec<InfluencerProfile> {
 // -----------------------------------------------------------------------------
 // Utilities
 // -----------------------------------------------------------------------------
+
+fn settlement_target() -> Result<(u64, String), String> {
+    let chain_id = CHAIN_ID.with(|c| *c.borrow());
+    let escrow = ESCROW_ADDRESS.with(|e| e.borrow().clone());
+    chain_id
+        .zip(escrow)
+        .ok_or_else(|| "Settlement is not configured. The admin must call set_settlement_config first.".to_string())
+}
+
+fn parse_evm_address(address: &str) -> Result<[u8; 20], String> {
+    let digits = address.strip_prefix("0x").ok_or_else(|| "EVM address must start with 0x".to_string())?;
+    let bytes = hex::decode(digits).map_err(|_| "EVM address is not valid hex".to_string())?;
+    <[u8; 20]>::try_from(bytes.as_slice()).map_err(|_| "EVM address must be 20 bytes".to_string())
+}
+
+fn address_topic(address: &str) -> Result<String, String> {
+    Ok(format!("0x{}{}", "0".repeat(24), hex::encode(parse_evm_address(address)?)))
+}
+
+/// Checks that a receipt contains TrustEscrow's EscrowFunded event for exactly this order.
+fn receipt_funds_order(receipt: &serde_json::Value, escrow_address: &str, order: &Order) -> Result<(), String> {
+    let event = keccak256(b"EscrowFunded(bytes32,address,address,uint256,uint256,uint256)");
+    let mut order_id = [0u8; 32];
+    order_id[..order.order_id.len()].copy_from_slice(order.order_id.as_bytes());
+    let expected_topics = [
+        format!("0x{}", hex::encode(event)),
+        format!("0x{}", hex::encode(order_id)),
+        address_topic(&order.advertiser_address)?,
+        address_topic(&order.influencer_address)?,
+    ];
+    let expected_amount = hex::encode(u64_to_u256_be(order.amount_usdc_raw));
+
+    let funded = receipt["logs"].as_array().into_iter().flatten().any(|log| {
+        let from_escrow = log["address"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(escrow_address));
+        let topics: Vec<String> = log["topics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_str().map(str::to_lowercase))
+            .collect();
+        let amount = log["data"].as_str().and_then(|d| d.get(2..66)).map(str::to_lowercase);
+        from_escrow && topics == expected_topics && amount.as_deref() == Some(expected_amount.as_str())
+    });
+    if funded {
+        Ok(())
+    } else {
+        Err("That transaction is not this order's deposit into TrustEscrow".to_string())
+    }
+}
 
 fn keccak256(data: &[u8]) -> [u8; 32] {
     let mut hasher = Keccak256::new();
@@ -639,12 +692,68 @@ mod tests {
         }
     }
 
-    // initiate_order's happy path calls ic_cdk::api::time(), which only exists inside a
-    // canister; these cover the validation that runs before it.
+    // The update methods call ic_cdk::caller(), which only exists inside a canister, so the rules are tested directly.
     #[test]
-    fn test_initiate_order_validation() {
-        assert!(initiate_order(order_args("  ", 1_000_000)).is_err());
-        assert!(initiate_order(order_args("ord_unit_test_1", 0)).is_err());
+    fn test_order_validation() {
+        assert!(validate_order_args(&order_args("ord_unit_test_1", 1_000_000)).is_ok());
+        assert!(validate_order_args(&order_args("  ", 1_000_000)).is_err());
+        assert!(validate_order_args(&order_args("ord_unit_test_1", 0)).is_err());
+        assert!(validate_order_args(&order_args(&"x".repeat(32), 1_000_000)).is_err());
+        let mut bad = order_args("ord_unit_test_1", 1_000_000);
+        bad.influencer_address = "not-an-address".to_string();
+        assert!(validate_order_args(&bad).is_err());
+    }
+
+    #[test]
+    fn test_anonymous_is_never_privileged() {
+        // ADMIN defaults to the anonymous principal until init runs; that must not grant anyone access.
+        assert!(!is_privileged(Principal::anonymous()));
+        assert!(!is_admin(Principal::anonymous()));
+        let operator = Principal::from_slice(&[1, 2, 3]);
+        assert!(!is_privileged(operator));
+        OPERATOR.with(|o| *o.borrow_mut() = Some(operator));
+        assert!(is_privileged(operator));
+        assert!(!is_admin(operator));
+    }
+
+    #[test]
+    fn test_settlement_needs_config() {
+        assert!(settlement_target().is_err());
+    }
+
+    #[test]
+    fn test_receipt_must_be_this_orders_deposit() {
+        const ESCROW: &str = "0x9999999999999999999999999999999999999999";
+        let args = order_args("ord_1", 1_500_000_000);
+        let order = Order {
+            order_id: args.order_id,
+            evm_tx_hash: args.evm_tx_hash,
+            advertiser_address: args.advertiser_address,
+            influencer_address: args.influencer_address,
+            amount_usdc_raw: args.amount_usdc_raw,
+            status: OrderStatus::Created,
+            created_at: 0,
+            nonce: 0,
+        };
+        let receipt = |address: &str, id: &[u8], amount: u64| {
+            let mut padded = [0u8; 32];
+            padded[..id.len()].copy_from_slice(id);
+            serde_json::json!({ "logs": [{
+                "address": address,
+                "topics": [
+                    format!("0x{}", hex::encode(keccak256(b"EscrowFunded(bytes32,address,address,uint256,uint256,uint256)"))),
+                    format!("0x{}", hex::encode(padded)),
+                    address_topic(&order.advertiser_address).unwrap(),
+                    address_topic(&order.influencer_address).unwrap(),
+                ],
+                "data": format!("0x{}{}{}", hex::encode(u64_to_u256_be(amount)), "0".repeat(64), "0".repeat(64)),
+            }]})
+        };
+        assert!(receipt_funds_order(&receipt(ESCROW, b"ord_1", 1_500_000_000), ESCROW, &order).is_ok());
+        assert!(receipt_funds_order(&receipt("0x8888888888888888888888888888888888888888", b"ord_1", 1_500_000_000), ESCROW, &order).is_err());
+        assert!(receipt_funds_order(&receipt(ESCROW, b"ord_2", 1_500_000_000), ESCROW, &order).is_err());
+        assert!(receipt_funds_order(&receipt(ESCROW, b"ord_1", 1), ESCROW, &order).is_err());
+        assert!(receipt_funds_order(&serde_json::json!({ "logs": [] }), ESCROW, &order).is_err());
     }
 
     #[test]

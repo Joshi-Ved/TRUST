@@ -85,6 +85,11 @@ export const idlFactory = ({ IDL }) => {
     ),
     get_evm_signer_address: IDL.Func([], [IDL.Variant({ Ok: IDL.Text, Err: IDL.Text })], []),
     set_operator: IDL.Func([IDL.Principal], [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })], []),
+    set_settlement_config: IDL.Func(
+      [IDL.Record({ chain_id: IDL.Nat64, escrow_address: IDL.Text, evm_rpc_url: IDL.Text, key_name: IDL.Text })],
+      [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
+      []
+    ),
     upsert_influencer: IDL.Func(
       [IDL.Text, IDL.Text, IDL.Text, IDL.Nat64, IDL.Nat64, IDL.Nat32, IDL.Nat8],
       [IDL.Variant({ Ok: IDL.Bool, Err: IDL.Text })],

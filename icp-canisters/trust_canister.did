@@ -72,6 +72,13 @@ type TransformArgs = record {
   context : blob;
 };
 
+type SettlementConfig = record {
+  chain_id : nat64;
+  escrow_address : text;
+  evm_rpc_url : text;
+  key_name : text;
+};
+
 service : {
   "initiate_order" : (CreateOrderArgs) -> (variant { Ok : Order; Err : text });
   "verify_payment" : (text) -> (variant { Ok : Order; Err : text });
@@ -80,6 +87,7 @@ service : {
   "approve_and_release" : (text, text, nat64, text) -> (variant { Ok : SettlementSignatureResponse; Err : text });
   "get_evm_signer_address" : () -> (variant { Ok : text; Err : text });
   "set_operator" : (principal) -> (variant { Ok; Err : text });
+  "set_settlement_config" : (SettlementConfig) -> (variant { Ok; Err : text });
   "upsert_influencer" : (text, text, text, nat64, nat64, nat32, nat8) -> (variant { Ok : bool; Err : text });
   "update_influencer_metrics" : (text, nat64, nat32, nat8) -> (variant { Ok : bool; Err : text });
   "get_order" : (text) -> (opt Order) query;

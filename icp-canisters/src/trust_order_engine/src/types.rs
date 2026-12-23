@@ -60,3 +60,11 @@ pub struct InfluencerProfile {
     pub engagement_rate_bps: u32, // 100 bps = 1.00%
     pub bot_score_pct: u8,        // lower is better, 0-100%
 }
+
+#[derive(Clone, Debug, CandidType, Serialize, Deserialize)]
+pub struct SettlementConfig {
+    pub chain_id: u64,
+    pub escrow_address: String,
+    pub evm_rpc_url: String,
+    pub key_name: String,
+}

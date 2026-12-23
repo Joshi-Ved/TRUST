@@ -1,0 +1,2 @@
+pyspark[sql,ml]==4.3.0
+pandas<3

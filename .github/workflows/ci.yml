@@ -6,56 +6,65 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   contracts:
-    name: EVM Smart Contracts Test
+    name: Smart contracts
     runs-on: ubuntu-latest
+    defaults: { run: { working-directory: contracts } }
     steps:
       - uses: actions/checkout@v4
-      - name: Use Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: Install dependencies
-        working-directory: ./contracts
-        run: npm ci
-      - name: Compile and Test
-        working-directory: ./contracts
-        run: npm test
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: contracts/package-lock.json }
+      - run: npm ci
+      - run: npm test
 
   frontend:
-    name: Frontend Typecheck & Build
+    name: Web app
     runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
     steps:
       - uses: actions/checkout@v4
-      - name: Use Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: Install dependencies
-        working-directory: ./frontend
-        run: npm ci
-      - name: Run Build
-        working-directory: ./frontend
-        run: npm run build
-      - name: Install contract dependencies for ts-node
-        working-directory: ./contracts
-        run: npm ci
-      - name: Run Crawler Tests
-        run: node -r ./contracts/node_modules/ts-node/register ./frontend/lib/audit/analyze.test.ts
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+      - name: No test keys in the browser bundle
+        run: "! grep -rlE 'ac0974bec39a17e|59c6995e998f97a' .next/static"
+
+  canister:
+    name: ICP canister
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: icp-canisters/src/trust_order_engine } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
 
   analytics:
-    name: Analytics Service Unit Tests
+    name: Analytics service
     runs-on: ubuntu-latest
+    defaults: { run: { working-directory: services/analytics } }
     steps:
       - uses: actions/checkout@v4
-      - name: Use Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: Install contract dependencies for ts-node
-        working-directory: ./contracts
-        run: npm ci
-      - name: Run Analytics Tests
-        run: node -r ./contracts/node_modules/ts-node/register ./services/analytics/test/anomalyDetector.test.ts
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: services/analytics/package-lock.json }
+      - run: npm ci
+      - run: npm test
 
+  spark:
+    name: Spark job
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: services/spark } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: services/spark/requirements.txt }
+      - run: pip install -r requirements.txt
+      - run: python test_engagement_job.py

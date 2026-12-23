@@ -13,7 +13,9 @@ build
 dist
 
 # Environment variables
-.env*.local
+.env
+.env.*
+!.env.example
 
 # Vercel
 .vercel

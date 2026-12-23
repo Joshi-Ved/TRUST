@@ -1,148 +1,106 @@
-# TRUST: Blockchain-Based Smart Escrow & Transparent Settlement Platform for Influencer Marketing
+# TRUST
 
-TRUST is a hybrid EVM + Internet Computer (ICP) trustless settlement network designed to eliminate influencer payment defaults, escrow lock friction, and fake engagement fraud in influencer marketing.
+Escrow for sponsored posts. An advertiser locks USDC in a smart contract with a view target. The creator publishes the post.
+When the public view count reaches the target, a payout signature is issued and the creator collects the money. If it does
+not, the advertiser takes the money back after the deadline.
 
-## Monorepo Architecture Overview
+| Part | Folder | What it does |
+| --- | --- | --- |
+| Smart contracts | `contracts/` | `TrustEscrow.sol` holds the money. `MockUSDC.sol` is a test token. Hardhat. |
+| ICP canister | `icp-canisters/` | Rust canister that signs payouts with a threshold ECDSA key. |
+| Web app | `frontend/` | Next.js 16: the site, the API, the AI features and the data lake. |
+| Analytics service | `services/analytics/` | Scores creators' authenticity from their recent posts. |
+| Spark job | `services/spark/` | Daily aggregates, unusual posts and creator segments at scale. |
 
-```
-TRUST/
-├── contracts/                  # EVM Smart Contracts (Hardhat)
-│   ├── contracts/
-│   │   ├── TrustEscrow.sol     # Production USDC Escrow with t-ECDSA Release & Refund locks
-│   │   └── MockUSDC.sol        # Testnet ERC20 USDC mock
-│   ├── scripts/
-│   │   └── deploy.ts           # Deployment script (Localhost & Sepolia)
-│   └── test/
-│       └── TrustEscrow.test.ts # Hardhat tests (11 comprehensive test suites)
-├── icp-canisters/              # ICP Rust Canisters (State Machine & t-ECDSA Signer)
-│   ├── src/
-│   │   └── trust_order_engine/
-│   │       ├── Cargo.toml
-│   │       ├── src/
-│   │       │   ├── lib.rs      # Order FSM, stable memory upgrades, t-ECDSA signing
-│   │       │   └── types.rs
-│   ├── dfx.json
-│   └── trust_canister.did
-│   ├── prisma/
-│   │   └── schema.prisma       # PostgreSQL schema (Influencer, Order, AuditReport)
-│   ├── src/
-│   │   ├── index.ts            # Express API service
-│   │   └── routes/             # Orders, influencers, and audit routes
-│   ├── package.json
-│   └── tsconfig.json
-├── services/
-│   └── analytics/              # Influencer authenticity & anomaly detection service
-│       ├── src/
-│       │   ├── anomalyDetector.ts # Shannon entropy vocabulary & bot detection
-│       │   ├── bigdata/           # HDFS, Sqoop, Hadoop MapReduce, and Apache Hive engine
-│       │   │   ├── hdfs.ts        # Distributed filesystem namespace & partition manager
-│       │   │   ├── sqoop.ts       # RDBMS <-> HDFS bi-directional import/export engine
-│       │   │   ├── mapreduce.ts   # Distributed MapReduce computation framework
-│       │   │   ├── hive.ts        # Hive Metastore & HiveQL query execution engine
-│       │   │   └── cli.ts         # Unified Big Data CLI runner
-│       │   └── index.ts           # CLI runner & scheduler
-│       ├── test/
-│       │   ├── anomalyDetector.test.ts
-│       │   └── bigdata.test.ts    # HDFS, Sqoop, MapReduce, and Hive integration tests
-│       ├── package.json
-│       └── tsconfig.json
-├── frontend/                   # Next.js 16 App Router Interface
-│   ├── app/
-│   │   ├── layout.tsx          # Dark protocol layout & wallet provider
-│   │   ├── page.tsx            # Protocol overview & architectural walkthrough
-│   │   ├── advertiser/         # Discovery engine, escrow vault deposit, dispute & refund
-│   │   ├── influencer/         # Creator Studio, Kanban pipeline, proof submission, claim
-│   │   ├── audit/              # Social post crawler & heuristic audit engine
-│   │   └── api/                # AI draft generation & audit proof endpoints
-│   ├── components/
-│   │   ├── advertiser/         # AnalyticsVisualizer
-│   │   ├── audit/              # AuditReport certificate
-│   │   ├── layout/             # Protocol Navbar
-│   │   └── ui/                 # ThreeDCard (3D perspective tilt) & LaserBeamBorder
-│   ├── lib/
-│   │   ├── chain.ts            # Ethers v6 contract bindings (approve, deposit, release, refund)
-│   │   ├── contracts.ts        # ABI definitions
-│   │   ├── icp-agent.ts        # Shared order/creator types & demo seed data
-│   │   └── server/canisterBridge.ts  # Server-side ICP canister client (order mirroring, t-ECDSA voucher, creator registry)
-│   │   └── audit/              # Crawler fetchers (X, YouTube, TikTok) & analyzer
-│   ├── styles/
-│   │   └── globals.css         # Dark cyberpunk/fintech protocol tokens (#07090e, cyan, emerald)
-│   ├── tailwind.config.ts
-│   └── package.json
-└── summary.md                  # Project status & completed deliverables
-```
+## Run it locally
 
-## Quickstart & Local Setup
+You need Node.js 22 or newer.
 
-### Prerequisites
-- Node.js v20+ or v24+
-- npm v10+
-
-### 1. Smart Contracts (EVM)
 ```bash
-cd contracts
-npm install
-npm test            # Runs all 11 unit & security tests
-npm run node        # Starts local Hardhat JSON-RPC node on port 8545
-npm run deploy:local # Deploys MockUSDC and TrustEscrow to local network
+npm run setup        # once: installs everything
+npm run dev:chain    # terminal 1: a local blockchain
+npm run dev:deploy   # terminal 2: deploys the contracts (repeat after every restart of the chain)
+npm run dev          # terminal 2: http://localhost:3000
 ```
 
-### 2. Frontend Development Server
+Open the site and choose **Sign in**. Use MetaMask, or one of the test accounts that are offered in development. For a
+complete run, sign in as *Test advertiser*, add test funds from the account menu and book `@satoshi_vibes`. Then sign in as
+that creator in a private window, accept the job, add a link, check the views and collect the money. The demo creators and
+their posts are simulated, labelled as such, and exist only on the local chain.
+
+Restarting the chain erases its deposits. Orders made before that will say so when they are checked.
+
+## Generative AI
+
+Copy `frontend/.env.example` to `frontend/.env.local` and add a `GEMINI_API_KEY`. OpenAI also works, and so does any
+OpenAI-compatible server, such as a local Ollama. It is used for:
+
+- turning an advertiser's notes into a brief, using only facts in the notes;
+- writing scripts in the creator's own style, measured from their posts, and editing them;
+- turning a question about the data into SQL, which is shown next to the answer.
+
+Without a key, scripts are laid out from the brief and the other two say that AI is not set up. The check that a script
+discloses the sponsorship is a fixed rule, not a model.
+
+## Big data
+
+The **Data** page queries Parquet files with DuckDB: live creators, posts and escrow events, tables made by Spark, and your
+own CSV or Parquet uploads of up to 50 MB, which only your wallet can see.
+
+The Spark job needs Python 3.10 to 3.13 and Java 21 or 25.
+
 ```bash
-cd frontend
-npm install
-npm run dev         # Starts Next.js server on http://localhost:3000
+cd frontend && npm run lake:export              # creators, posts and escrow events -> .data/lake/raw
+cd ../services/spark
+pip install -r requirements.txt                 # in a virtual environment
+python engagement_job.py                        # results appear on the Data page
+python engagement_job.py --synthetic 1000000    # the same job on a million generated posts
 ```
-Visit [http://localhost:3000](http://localhost:3000) to access the landing page, [http://localhost:3000/advertiser](http://localhost:3000/advertiser) for the Advertiser Portal, and [http://localhost:3000/influencer](http://localhost:3000/influencer) for Creator Studio.
 
-### 3. Analytics Service & Big Data Pipeline (Hadoop, Sqoop, Hive)
+It flags posts that are far from the creator's own normal with a modified z-score, and groups creators with k-means. The
+synthetic run plants fake-view posts and reports how many were found. Those have 12 times the normal views, so the result
+shows that the job works, not how it would do against subtle fraud. Set `SPARK_MASTER` to use a cluster.
+
+The analytics service reads the app and reports scores back:
+
 ```bash
 cd services/analytics
-npm test            # Runs anomaly detection & Big Data (HDFS, Sqoop, MapReduce, Hive) tests
-npm run sqoop:import -- --table influencers -m 4    # Imports relational tables into HDFS splits
-npm run hadoop:mr                                  # Runs distributed Shannon entropy MapReduce job
-npm run hive:query -- "SHOW TABLES"                # Runs HiveQL query against data warehouse
-npm run hive:query -- "SELECT handle, AVG(views), SUM(likes) FROM social_engagements GROUP BY handle"
-npm run hdfs:ls /user/trust/warehouse              # Lists HDFS data lake partitions
+TRUST_API_URL=http://localhost:3000 ANALYTICS_API_KEY=... npm start    # the key must match the app's
 ```
 
-Run the analytics against live data (the app must be running; `ANALYTICS_API_KEY` must match the app's):
+## Deploying
+
+1. **Canister.** `cd icp-canisters && dfx deploy`, then `dfx canister call trust_order_engine get_evm_signer_address`.
+2. **Contracts.** Fill in `contracts/.env` from `.env.example`, with that address as `ICP_SIGNER_ADDRESS`, and run
+   `npm run deploy:sepolia`. Deployment to a public network is refused without it.
+3. **Connect the canister to the contract.** It will not verify or sign anything until this is done. The RPC address must be
+   https, and `key_name` is `test_key_1` or `key_1` on mainnet:
+   ```bash
+   dfx canister call trust_order_engine set_settlement_config '(record {
+     chain_id = 11155111 : nat64; escrow_address = "0x..."; evm_rpc_url = "https://..."; key_name = "test_key_1" })'
+   dfx canister call trust_order_engine set_operator '(principal "...")'
+   ```
+4. **App.** Set `SESSION_SECRET`, `APP_ORIGIN`, `ANALYTICS_API_KEY` and the `ICP_*` values, then `npm run build` and
+   `npm start` in `frontend/`. Put it behind a proxy that sets `X-Forwarded-For`, which the rate limits use.
+
+Orders and creators are stored as JSON files in `frontend/.data`, and rate limits are kept in memory. That suits one server.
+Move both to a shared database before running several.
+
+## Security
+
+- **Sign-in** is EIP-4361: the wallet signs a one-time message tied to this site. The session is a signed, httpOnly cookie.
+- **Orders** are created only from a deposit that exists on the chain. Each step can be taken only by the right party.
+- **Payouts** need a post by the right creator, published after the deposit, at the target, without strong signs of
+  manipulation. One post can pay for one order.
+- **CORS** is closed unless an origin is in `CORS_ALLOWED_ORIGINS`. Writes from other sites are refused.
+- **SQL**, whether typed or written by AI, runs as one read-only query in a locked, separate database.
+- The view check trusts what X and YouTube publish, X through the third-party service fxtwitter.
+- The contracts have not been audited. Do not use them with real money.
+
+## Tests
+
 ```bash
-cd services/analytics
-TRUST_API_URL=http://localhost:3000 ANALYTICS_API_KEY=... ANALYTICS_INTERVAL_MIN=60 npm start
+npm test                                              # contracts, web app, analytics
+cd icp-canisters/src/trust_order_engine && cargo test
+cd services/spark && python test_engagement_job.py
 ```
-It pulls every registered creator's recent public posts from `GET /api/analytics/feed`, scores authenticity, and reports back to
-`POST /api/analytics/metrics`. The app stores the result (advertiser discovery shows it as "verified") and, when the canister is
-configured, pushes it to the canister registry. In the app, the Sqoop console imports the real `influencers`, `orders` and `audits`
-tables from `frontend/.data` into HDFS and registers them in Hive as `app_influencers`, `app_orders`, `app_audits`; a Sqoop export
-writes analytics columns (`botScorePct`) back to registered creators. The HDFS/Sqoop/MapReduce/Hive engines have a single
-implementation in `services/analytics/src/bigdata`, imported by the frontend.
-
-**Bring your own data (Kaggle).** The Data page's *Datasets* tab ingests a real CSV: either download from Kaggle by slug
-(`owner/dataset-name`, using `KAGGLE_USERNAME`/`KAGGLE_KEY` or `KAGGLE_API_TOKEN` on the server, `~/.kaggle/kaggle.json`, or
-credentials typed into the form and never stored) or upload a CSV/zip. Columns are typed automatically, rows are written to HDFS
-part-files, registered in Hive as `ds_<name>`, and saved under `frontend/.data/datasets` so they survive restarts. The
-*Experiments* tab then runs a column profile, a logistic-regression classifier (train/test split, accuracy vs. baseline,
-precision/recall/F1/AUC, confusion matrix, loss curve) or k-means clustering as iterative MapReduce-style jobs, and keeps a run history
-in `frontend/.data/experiments.json`. Large files are capped at 200,000 rows by default.
-
-### 4. ICP Canister (settlement signer)
-```bash
-cd icp-canisters
-dfx start --background
-dfx deploy
-dfx canister call trust_order_engine get_evm_signer_address   # deploy TrustEscrow with this as ICP_SIGNER_ADDRESS
-dfx canister call trust_order_engine set_operator '(principal "<principal printed by GET /api/icp/status>")'
-```
-Then set in `frontend/.env.local`: `ICP_CANISTER_ID`, `ICP_HOST` (e.g. `http://127.0.0.1:4943` locally), and `ICP_OPERATOR_SEED_HEX`
-(32 random bytes of hex; it derives the server's operator principal). With those set, `/api/verify-release` mirrors the order into the
-canister and returns the canister's t-ECDSA voucher (`signedBy: "icp-canister"`). Without them the app uses a clearly labelled local
-dev signer (`signedBy: "dev-wallet"`), which is refused in production. `canister.verify_payment` makes an HTTPS outcall to the EVM RPC,
-so for a local Hardhat chain keep `SETTLEMENT_SIGNER=dev`; on Sepolia use the canister. `GET /api/icp/status` reports which signer is active
-and whether the canister's key matches the escrow's trusted signer.
-
-## Security Model
-- **Non-Custodial Escrow**: Funds are locked directly in `TrustEscrow.sol`. Neither advertiser nor influencer can arbitrarily withdraw without satisfying the milestone conditions.
-- **t-ECDSA Cryptographic Gate**: Releases require an EIP-712 signature generated by the ICP Canister's threshold ECDSA key (`sign_with_ecdsa`), preventing single-point-of-failure oracle attacks.
-- **Unilateral 7-Day Timelock**: If content deliverables are unfulfilled, the advertiser can unilaterally reclaim 100% of escrowed USDC after the timeout duration expires.
-- **Independent Scraping Engine**: Post metrics are scraped directly from the host platforms (X, YouTube, etc.) to detect fake impressions, abnormal like-to-view ratios, and hashtag non-compliance.

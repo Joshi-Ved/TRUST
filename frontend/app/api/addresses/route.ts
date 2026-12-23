@@ -1,51 +1,47 @@
 import { NextResponse } from "next/server";
 import { getAddress, isAddress } from "ethers";
-import { readJson, updateJson } from "@/lib/server/jsonStore";
 import type { SavedAddress } from "@/lib/addressBook";
+import { HttpError, rateLimit, readBody, requireSession, route, sameAddress, text } from "@/lib/server/http";
+import { readJson, updateJson } from "@/lib/server/jsonStore";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const FILE = "addresses.json";
+/** Each wallet has its own book, keyed by its address: labels are private to the person who wrote them. */
+const FILE = "addressBooks.json";
+const MAX_ENTRIES = 200;
+type Books = Record<string, SavedAddress[]>;
 
-export async function GET() {
-  return NextResponse.json(await readJson<SavedAddress[]>(FILE, []));
+export const GET = route(async () => {
+  const me = await requireSession();
+  return NextResponse.json((await readJson<Books>(FILE, {}))[me.toLowerCase()] ?? []);
+});
+
+async function change(me: string, update: (mine: SavedAddress[]) => SavedAddress[]) {
+  const key = me.toLowerCase();
+  const books = await updateJson<Books>(FILE, {}, (all) => ({ ...all, [key]: update(all[key] ?? []) }));
+  return NextResponse.json(books[key]);
 }
 
-/** POST one entry or an array of entries (used to migrate an old localStorage address book). */
-export async function POST(req: Request) {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
-  }
-  const incoming = (Array.isArray(body) ? body : [body]) as Partial<SavedAddress>[];
-  const clean: SavedAddress[] = [];
-  for (const e of incoming) {
-    if (typeof e?.address !== "string" || !isAddress(e.address.trim())) {
-      return NextResponse.json({ error: "Invalid Ethereum address" }, { status: 400 });
-    }
-    if (typeof e.label !== "string" || !e.label.trim()) {
-      return NextResponse.json({ error: "A label is required" }, { status: 400 });
-    }
-    clean.push({
-      address: getAddress(e.address.trim()),
-      label: e.label.trim().slice(0, 80),
-      note: typeof e.note === "string" && e.note.trim() ? e.note.trim().slice(0, 280) : undefined,
-      addedAt: typeof e.addedAt === "number" ? e.addedAt : Date.now(),
-    });
-  }
-
-  const next = await updateJson<SavedAddress[]>(FILE, [], (all) => {
-    const keys = new Set(clean.map((c) => c.address.toLowerCase()));
-    return [...clean, ...all.filter((a) => !keys.has(a.address.toLowerCase()))];
+/** Adds an address, or replaces its label if it is already there. */
+export const POST = route(async (req) => {
+  const me = await requireSession();
+  rateLimit(req, "addresses", 60, me);
+  const body = await readBody<SavedAddress>(req);
+  const raw = text(body.address, 80);
+  if (!isAddress(raw)) throw new HttpError(400, "That is not a valid Ethereum address.");
+  const label = text(body.label, 80);
+  if (!label) throw new HttpError(400, "Give the address a label.");
+  const entry: SavedAddress = { address: getAddress(raw), label, note: text(body.note, 280) || undefined, addedAt: Date.now() };
+  return change(me, (mine) => {
+    const others = mine.filter((e) => !sameAddress(e.address, entry.address));
+    if (others.length >= MAX_ENTRIES) throw new HttpError(409, `An address book holds up to ${MAX_ENTRIES} entries.`);
+    return [entry, ...others];
   });
-  return NextResponse.json(next);
-}
+});
 
-export async function DELETE(req: Request) {
-  const address = new URL(req.url).searchParams.get("address")?.toLowerCase();
-  if (!address) return NextResponse.json({ error: "address is required" }, { status: 400 });
-  return NextResponse.json(await updateJson<SavedAddress[]>(FILE, [], (all) => all.filter((a) => a.address.toLowerCase() !== address)));
-}
+export const DELETE = route(async (req) => {
+  const me = await requireSession();
+  const address = new URL(req.url).searchParams.get("address") ?? "";
+  return change(me, (mine) => mine.filter((e) => !sameAddress(e.address, address)));
+});

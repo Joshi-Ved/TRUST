@@ -1,119 +1,18 @@
+/** Only the parts of the contracts the app calls or reads. Source: contracts/contracts/. */
 export const TRUST_ESCROW_ABI = [
-  {
-    inputs: [
-      { internalType: "address", name: "_token", type: "address" },
-      { internalType: "address", name: "_icpSigner", type: "address" }
-    ],
-    stateMutability: "nonpayable",
-    type: "constructor"
-  },
-  {
-    anonymous: false,
-    inputs: [
-      { indexed: true, internalType: "bytes32", name: "orderId", type: "bytes32" },
-      { indexed: true, internalType: "address", name: "advertiser", type: "address" },
-      { indexed: true, internalType: "address", name: "influencer", type: "address" },
-      { indexed: false, internalType: "uint256", name: "amount", type: "uint256" },
-      { indexed: false, internalType: "uint256", name: "timeoutDuration", type: "uint256" },
-      { indexed: false, internalType: "uint256", name: "lockTimestamp", type: "uint256" }
-    ],
-    name: "EscrowFunded",
-    type: "event"
-  },
-  {
-    anonymous: false,
-    inputs: [
-      { indexed: true, internalType: "bytes32", name: "orderId", type: "bytes32" },
-      { indexed: true, internalType: "address", name: "influencer", type: "address" },
-      { indexed: false, internalType: "uint256", name: "amount", type: "uint256" },
-      { indexed: false, internalType: "address", name: "signer", type: "address" }
-    ],
-    name: "EscrowReleased",
-    type: "event"
-  },
-  {
-    inputs: [
-      { internalType: "bytes32", name: "orderId", type: "bytes32" },
-      { internalType: "address", name: "influencer", type: "address" },
-      { internalType: "uint256", name: "amount", type: "uint256" },
-      { internalType: "uint256", name: "timeoutDuration", type: "uint256" }
-    ],
-    name: "depositFunds",
-    outputs: [],
-    stateMutability: "nonpayable",
-    type: "function"
-  },
-  {
-    inputs: [
-      { internalType: "bytes32", name: "orderId", type: "bytes32" },
-      { internalType: "uint256", name: "nonce", type: "uint256" },
-      { internalType: "bytes", name: "signature", type: "bytes" }
-    ],
-    name: "releasePayoutWithIcpProof",
-    outputs: [],
-    stateMutability: "nonpayable",
-    type: "function"
-  },
-  {
-    inputs: [{ internalType: "bytes32", name: "orderId", type: "bytes32" }],
-    name: "claimRefundAfterTimeout",
-    outputs: [],
-    stateMutability: "nonpayable",
-    type: "function"
-  },
-  {
-    inputs: [{ internalType: "bytes32", name: "orderId", type: "bytes32" }],
-    name: "getEscrowDetails",
-    outputs: [
-      {
-        components: [
-          { internalType: "bytes32", name: "orderId", type: "bytes32" },
-          { internalType: "address", name: "advertiser", type: "address" },
-          { internalType: "address", name: "influencer", type: "address" },
-          { internalType: "uint256", name: "amount", type: "uint256" },
-          { internalType: "uint256", name: "lockTimestamp", type: "uint256" },
-          { internalType: "uint256", name: "timeoutDuration", type: "uint256" },
-          { internalType: "uint8", name: "status", type: "uint8" }
-        ],
-        internalType: "struct TrustEscrow.EscrowDeposit",
-        name: "",
-        type: "tuple"
-      }
-    ],
-    stateMutability: "view",
-    type: "function"
-  }
-] as const;
+  "event EscrowFunded(bytes32 indexed orderId, address indexed advertiser, address indexed influencer, uint256 amount, uint256 timeoutDuration, uint256 lockTimestamp)",
+  "event EscrowReleased(bytes32 indexed orderId, address indexed influencer, uint256 amount, address signer)",
+  "event EscrowRefunded(bytes32 indexed orderId, address indexed advertiser, uint256 amount)",
+  "function depositFunds(bytes32 orderId, address influencer, uint256 amount, uint256 timeoutDuration)",
+  "function releasePayoutWithIcpProof(bytes32 orderId, uint256 nonce, bytes signature)",
+  "function claimRefundAfterTimeout(bytes32 orderId)",
+  "function getEscrowDetails(bytes32 orderId) view returns (tuple(bytes32 orderId, address advertiser, address influencer, uint256 amount, uint256 lockTimestamp, uint256 timeoutDuration, uint8 status))",
+];
 
 export const ERC20_ABI = [
-  {
-    inputs: [
-      { internalType: "address", name: "spender", type: "address" },
-      { internalType: "uint256", name: "amount", type: "uint256" }
-    ],
-    name: "approve",
-    outputs: [{ internalType: "bool", name: "", type: "bool" }],
-    stateMutability: "nonpayable",
-    type: "function"
-  },
-  {
-    inputs: [
-      { internalType: "address", name: "owner", type: "address" },
-      { internalType: "address", name: "spender", type: "address" }
-    ],
-    name: "allowance",
-    outputs: [{ internalType: "uint256", name: "", type: "uint256" }],
-    stateMutability: "view",
-    type: "function"
-  },
-  {
-    inputs: [{ internalType: "address", name: "account", type: "address" }],
-    name: "balanceOf",
-    outputs: [{ internalType: "uint256", name: "", type: "uint256" }],
-    stateMutability: "view",
-    type: "function"
-  }
-] as const;
-
-export const DEFAULT_CONTRACT_ADDRESS = "0x89205A3A3b2A69De6Dbf7f01ED13B2108B2c43e7";
-export const DEFAULT_USDC_ADDRESS = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"; // Sepolia USDC
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "function transfer(address to, uint256 amount) returns (bool)",
+  "function mint(address to, uint256 amount)",
+  "function allowance(address owner, address spender) view returns (uint256)",
+  "function balanceOf(address account) view returns (uint256)",
+];

@@ -1,123 +1,112 @@
 import { NextResponse } from "next/server";
-import { Contract, JsonRpcProvider } from "ethers";
-import { CHAIN, RPC_URL, toOrderIdBytes32 } from "@/lib/chain";
-import { TRUST_ESCROW_ABI } from "@/lib/contracts";
 import type { Order, VerificationResult } from "@/lib/icp-agent";
 import { buildReport, hasHashtag } from "@/lib/audit/analyze";
 import { crawl } from "@/lib/audit/fetchers";
 import { fetchProfile, scanPosts } from "@/lib/audit/profile";
 import { saveReport, snapshotsFor } from "@/lib/audit/store";
 import type { AuditReport, Snapshot } from "@/lib/audit/types";
+import { toOrderIdBytes32 } from "@/lib/chain";
+import { demoPosts } from "@/lib/server/demoPosts";
+import { isLocalDemo, readEscrow, type EscrowRecord } from "@/lib/server/evm";
+import { HttpError, rateLimit, readBody, requireSession, route, sameAddress } from "@/lib/server/http";
 import { readInfluencers, scanPlatformOf } from "@/lib/server/influencerStore";
-import { patchOrder, readOrders } from "@/lib/server/orderStore";
-import { issueSettlement, type Settlement } from "@/lib/server/settlementSigner";
+import { orderFor, patchOrder, readOrders } from "@/lib/server/orderStore";
+import { recordPosts } from "@/lib/server/postStore";
+import { isReleasable, isUsed, postKey, usedPostKeys } from "@/lib/server/release";
+import { issueSettlement } from "@/lib/server/settlementSigner";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const ESCROW_FUNDED = 1; // TrustEscrow.EscrowStatus.Funded
-// For now the campaign hashtag is preferred, not required. Set true to only accept posts tagged #<hashtag>.
-const REQUIRE_HASHTAG = false;
+const CLAIMABLE = ["PaymentVerified", "Accepted", "ProofSubmitted"];
+const MAX_CANDIDATES = 30;
 
-const fail = (error: string, status = 400) => NextResponse.json({ error }, { status });
+const g = globalThis as { __trustVerifying?: Set<string> };
+const verifying = (g.__trustVerifying ??= new Set());
 
 /**
- * POST { orderId }: the only way a payout signature is issued.
+ * POST { orderId }, by either party: the only way a payout signature is issued.
  * 1. Reads the deposit from TrustEscrow (amount, creator, lock time come from the chain, not the browser).
- * 2. Scans the registered creator's public profile for their posts published after the lock (#<campaign hashtag> posts first).
- * 3. Audits each candidate post: right author, posted after funding, live public view count >= agreed target,
- *    no manipulation flags.
- * 4. Signs the EIP-712 release only if a post passes. Otherwise records why and signs nothing.
+ * 2. Scans the registered creator's public profile for posts published after the lock (#<campaign hashtag> posts first;
+ *    the hashtag is preferred, not required).
+ * 3. Audits each candidate: right author, posted after funding, public view count >= agreed target, all proven, and no
+ *    manipulation flags.
+ * 4. Claims the post for this order, then signs the EIP-712 release. Otherwise records why and signs nothing.
  */
-export async function POST(req: Request) {
-  let orderId: string;
-  try {
-    orderId = (await req.json()).orderId;
-  } catch {
-    return fail("Invalid JSON");
-  }
-  const orders = await readOrders();
-  const order = orders.find((o) => o.orderId === orderId);
-  if (!order) return fail("Order not found", 404);
+export const POST = route(async (req) => {
+  const me = await requireSession();
+  rateLimit(req, "verify", 10, me);
+  const { orderId } = await readBody<{ orderId: string }>(req);
+  const { order } = await orderFor(orderId, me);
   if (order.status.type === "Approved" || order.status.type === "Settled") {
     return NextResponse.json({ order, verification: order.verification, report: null });
   }
-  if (order.status.type === "Disputed") return fail("Order is disputed. Resolve the dispute before releasing.", 409);
-  if (!order.campaign?.targetViews) return fail("Set the agreed reach for this order before verifying.", 409);
+  if (order.status.type === "Disputed") throw new HttpError(409, "This order is disputed. The advertiser has to withdraw the dispute first.");
+  if (!CLAIMABLE.includes(order.status.type)) throw new HttpError(409, "This order is closed.");
+  if (verifying.has(order.orderId)) throw new HttpError(409, "This order is already being checked.");
+  verifying.add(order.orderId);
+  try {
+    return NextResponse.json(await verify(order));
+  } finally {
+    verifying.delete(order.orderId);
+  }
+});
+
+async function verify(order: Order) {
+  if (!order.campaign?.targetViews) throw new HttpError(409, "This order has no agreed view target.");
   const { hashtag, targetViews } = order.campaign;
 
-  const creator = (await readInfluencers()).find((i) => i.evmAddress.toLowerCase() === order.influencerAddress.toLowerCase());
-  if (!creator) return fail("The order's payout wallet does not belong to any registered creator.", 409);
-  const platform = scanPlatformOf(creator.platform);
-  if (!platform) return fail(`${creator.platform} does not publish view counts, so reach cannot be verified automatically.`, 409);
-
-  // The chain is the source of truth for who gets paid, how much, and since when.
-  let amount = BigInt(order.amountUsdcRaw);
-  let lockedAt = order.createdAt;
-  if (order.onChain) {
-    try {
-      const escrow = new Contract(CHAIN.escrow, TRUST_ESCROW_ABI, new JsonRpcProvider(RPC_URL, CHAIN.chainId, { staticNetwork: true }));
-      const d = await escrow.getEscrowDetails(toOrderIdBytes32(order.orderId));
-      if (Number(d.status) === 0) {
-        return fail("No escrow deposit exists on-chain for this order. The local chain was probably restarted or redeployed after it was created, so create a new order and fund it again.", 409);
-      }
-      if (Number(d.status) !== ESCROW_FUNDED) return fail("The escrow deposit is not in the Funded state (already released or refunded).", 409);
-      if (String(d.influencer).toLowerCase() !== order.influencerAddress.toLowerCase()) {
-        return fail("The on-chain beneficiary does not match this order's creator.", 409);
-      }
-      amount = BigInt(d.amount);
-      lockedAt = Math.min(order.createdAt || Infinity, Number(d.lockTimestamp) * 1000);
-    } catch (e: any) {
-      return fail(`Could not read the escrow on-chain: ${e?.shortMessage || e?.message}`, 502);
-    }
+  const creator = (await readInfluencers()).find((i) => sameAddress(i.evmAddress, order.influencerAddress));
+  if (!creator) throw new HttpError(409, "The payout wallet does not belong to a registered creator.");
+  const simulated = !!creator.demo && isLocalDemo();
+  const platform = simulated ? "x" : scanPlatformOf(creator.platform);
+  if (!platform || (creator.demo && !simulated)) {
+    throw new HttpError(409, `${creator.platform} does not publish view counts, so reach cannot be verified.`);
   }
 
-  // Posts that already paid out another order cannot be reused.
-  const usedPosts = new Set(
-    orders.filter((o) => o.orderId !== orderId && o.verification?.passed && o.verification.bestPost).map((o) => o.verification!.bestPost!.url)
-  );
+  let deposit: EscrowRecord;
+  try {
+    deposit = await readEscrow(order.orderId);
+  } catch {
+    throw new HttpError(502, "Could not read the escrow contract. Is the blockchain node running?", "node_down");
+  }
+  if (deposit.state === "None") throw new HttpError(409, "No deposit exists on this chain for the order. The local chain was probably restarted; create a new order.");
+  if (deposit.state !== "Funded") throw new HttpError(409, "The deposit has already been released or refunded.");
+  if (!sameAddress(deposit.influencer, order.influencerAddress)) throw new HttpError(409, "The on-chain beneficiary does not match this order's creator.");
 
   let posts: Snapshot[];
-  try {
-    posts = await scanPosts(await fetchProfile(platform, creator.handle), 3);
-  } catch (e: any) {
-    return fail(`Could not scan ${creator.handle}'s profile: ${e?.message}`, 502);
-  }
-  const submitted = order.status.type === "ProofSubmitted" ? order.status.liveUrl : null;
-  if (submitted && !posts.some((p) => p.url === submitted)) {
+  if (simulated) {
+    posts = demoPosts(creator, hashtag, deposit.lockedAt);
+  } else {
     try {
-      posts.push(await crawl(submitted));
-    } catch {}
+      posts = await scanPosts(await fetchProfile(platform, creator.handle), 3);
+    } catch (e: any) {
+      throw new HttpError(502, `Could not read ${creator.handle}'s profile: ${e?.message}`);
+    }
+    const submitted = order.status.type === "ProofSubmitted" ? order.status.liveUrl : null;
+    if (submitted && !posts.some((p) => p.url === submitted)) {
+      const extra = await crawl(submitted).catch(() => null);
+      if (extra && !posts.some((p) => postKey(p) === postKey(extra))) posts.push(extra);
+    }
+    await recordPosts(creator, posts);
   }
+
   const isTagged = (p: Snapshot) => hasHashtag(p.text, hashtag);
-  const allTagged = posts.filter(isTagged);
-  const tagged = allTagged.filter((p) => !usedPosts.has(p.url));
-  // Hashtag not required: any own post published after the lock can count, tagged posts are checked first.
-  const candidates = REQUIRE_HASHTAG
-    ? tagged
-    : [...tagged, ...posts.filter((p) => !isTagged(p) && !usedPosts.has(p.url) && (p.postedAt === null || p.postedAt >= lockedAt))];
+  const used = usedPostKeys(await readOrders(), order.orderId);
+  const recent = posts.filter((p) => isTagged(p) || p.postedAt === null || p.postedAt >= deposit.lockedAt);
+  const candidates = recent.filter((p) => !isUsed(used, p)).sort((a, b) => Number(isTagged(b)) - Number(isTagged(a)));
 
   const reports: AuditReport[] = [];
-  for (const snap of candidates.slice(0, 30)) {
-    const history = await snapshotsFor(snap.url, orderId);
+  for (const snap of candidates.slice(0, MAX_CANDIDATES)) {
+    // History of this post only: comparing against a different post would look like lost views.
+    const history = await snapshotsFor(snap.url);
     reports.push(
-      buildReport(
-        {
-          url: snap.url,
-          orderId,
-          expectedHandle: creator.handle,
-          orderCreatedAt: lockedAt,
-          targetViews,
-          requirements: REQUIRE_HASHTAG ? { hashtags: [hashtag] } : {},
-        },
-        snap,
-        history
-      )
+      buildReport({ url: snap.url, orderId: order.orderId, expectedHandle: creator.handle, orderCreatedAt: deposit.lockedAt, targetViews }, snap, history)
     );
   }
   const byViews = (a: AuditReport, b: AuditReport) => (b.snapshot?.views ?? -1) - (a.snapshot?.views ?? -1);
   const tagFirst = (a: AuditReport, b: AuditReport) => Number(isTagged(b.snapshot!)) - Number(isTagged(a.snapshot!)) || byViews(a, b);
-  const winner = reports.filter((r) => r.verdict === "verified").sort(tagFirst)[0];
+  const winner = reports.filter(isReleasable).sort(tagFirst)[0];
   const best = winner ?? [...reports].sort(tagFirst)[0];
   if (best) await saveReport(best);
 
@@ -127,40 +116,41 @@ export async function POST(req: Request) {
     checkedAt: Date.now(),
     passed: !!winner,
     postsScanned: posts.length,
-    matchingPosts: tagged.length,
+    matchingPosts: posts.filter(isTagged).length,
+    simulated: simulated || undefined,
     summary: winner
-      ? `Verified: ${s!.views!.toLocaleString()} public views on a ${what} (target ${targetViews.toLocaleString()}). Payout released.`
-      : !candidates.length && allTagged.length
-      ? `The only eligible posts found already paid out another order. Each post can pay one order. Nothing released.`
+      ? `${s!.views!.toLocaleString("en-US")} public views on a ${what}, target ${targetViews.toLocaleString("en-US")}.`
+      : !candidates.length && recent.length
+      ? "The only eligible posts already paid out another order. Each post can pay one order."
       : !candidates.length
-      ? REQUIRE_HASHTAG
-        ? `No post tagged #${hashtag} found among ${creator.handle}'s ${posts.length} most recent posts. Nothing released.`
-        : `No post by ${creator.handle} published after the deposit among their ${posts.length} most recent posts. Nothing released.`
-      : `Not released. Best ${what}: ${best!.checks.filter((c) => c.pass !== true).map((c) => c.detail).join("; ") || best!.summary}`,
-    bestPost: s ? { url: s.url, views: s.views, likes: s.likes, postedAt: s.postedAt } : undefined,
+      ? `No post by ${creator.handle} since the deposit, among their ${posts.length} most recent.`
+      : `Best ${what}: ${best!.checks.filter((c) => c.pass !== true).map((c) => c.detail).join("; ") || best!.summary}`,
+    bestPost: s ? { url: s.url, postId: s.postId, views: s.views, likes: s.likes, postedAt: s.postedAt } : undefined,
     reportId: best?.id,
     reportHash: best?.reportHash,
   };
 
-  let settlement: Settlement | undefined;
-  if (winner && order.onChain) {
-    try {
-      settlement = await issueSettlement({
-        order,
-        orderIdBytes32: toOrderIdBytes32(order.orderId),
-        amount,
-        proofUrl: s!.url,
-        platform: creator.platform,
-      });
-    } catch (e: any) {
-      return fail(e?.message || "Settlement signer unavailable", 500);
-    }
-  }
+  // Claim the post under the store lock, so two orders checked at the same moment cannot both be paid for it.
+  const claimed = await patchOrder(order.orderId, (o, all) => {
+    if (!CLAIMABLE.includes(o.status.type)) throw new HttpError(409, "This order changed while it was being checked. Reload and try again.");
+    if (winner && isUsed(usedPostKeys(all, o.orderId), s!)) throw new HttpError(409, "That post was just used to release another order.");
+    return { ...o, verification };
+  });
+  if (!winner) return { order: claimed, verification, report: best ?? null };
 
-  const updated = await patchOrder(orderId, (o): Order =>
-    winner
-      ? { ...o, status: { type: "Approved" }, signature: settlement?.signature, signedBy: settlement?.signedBy, nonce: settlement?.nonce ?? o.nonce, verification }
-      : { ...o, verification }
-  );
-  return NextResponse.json({ order: updated.find((o) => o.orderId === orderId), verification, report: best ?? null });
+  try {
+    const settlement = await issueSettlement({
+      order,
+      orderIdBytes32: toOrderIdBytes32(order.orderId),
+      amount: deposit.amount,
+      proofUrl: s!.url,
+      platform: creator.platform,
+    });
+    const approved = await patchOrder(order.orderId, (o) => ({ ...o, status: { type: "Approved" }, ...settlement }));
+    return { order: approved, verification, report: best };
+  } catch (e: any) {
+    // Free the post again: nothing was signed.
+    await patchOrder(order.orderId, (o) => ({ ...o, verification: { ...verification, passed: false, summary: "The post passed, but the payout could not be signed. Try again." } }));
+    throw new HttpError(502, `The post passed, but the payout could not be signed: ${e?.message || "signer unavailable"}`);
+  }
 }

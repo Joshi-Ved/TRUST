@@ -1,54 +1,33 @@
 import { NextResponse } from "next/server";
-import { Contract, JsonRpcProvider, getAddress, parseEther, toQuantity } from "ethers";
+import { Contract, isAddress, parseEther, toQuantity } from "ethers";
 import { CHAIN } from "@/lib/chain";
+import { ERC20_ABI } from "@/lib/contracts";
+import { evmProvider, isLocalDemo } from "@/lib/server/evm";
+import { HttpError, rateLimit, readBody, requireSession, route } from "@/lib/server/http";
 
-/**
- * DEV-ONLY faucet for the local Hardhat chain: tops the connected wallet up to
- * 300 test ETH (gas) and 10,000 MockUSDC so transactions work right away.
- */
-const RPC_URL = "http://127.0.0.1:8545";
+export const runtime = "nodejs";
+
 const ETH_TARGET = parseEther("300");
 const USDC_TARGET = BigInt(10_000) * BigInt(1_000_000);
 
-export async function POST(req: Request) {
-  if (process.env.NODE_ENV === "production" || CHAIN.chainId !== 31337) {
-    return NextResponse.json({ error: "Faucet is only available on the local Hardhat chain" }, { status: 404 });
-  }
+/** Development only: tops the signed-in wallet up to 300 test ETH and 10,000 test USDC on the local Hardhat chain. */
+export const POST = route(async (req) => {
+  if (!isLocalDemo()) throw new HttpError(404, "Test funds are only available on the local chain.");
+  const me = await requireSession();
+  rateLimit(req, "faucet", 10, me);
+  const { address = me } = await readBody<{ address: string }>(req);
+  if (!isAddress(address)) throw new HttpError(400, "That is not a valid Ethereum address.");
 
-  let address: string;
+  const provider = evmProvider();
   try {
-    address = getAddress((await req.json()).address);
-  } catch {
-    return NextResponse.json({ error: "Invalid address" }, { status: 400 });
-  }
-
-  try {
-    const provider = new JsonRpcProvider(RPC_URL, CHAIN.chainId, { staticNetwork: true });
-    let fundedEth = false;
-    let fundedUsdc = false;
-
-    if ((await provider.getBalance(address)) < ETH_TARGET) {
-      await provider.send("hardhat_setBalance", [address, toQuantity(ETH_TARGET)]);
-      fundedEth = true;
-    }
-
-    // Hardhat node accounts are unlocked, so the deployer can sign the mint.
-    const usdc = new Contract(
-      CHAIN.usdc,
-      ["function mint(address,uint256)", "function balanceOf(address) view returns (uint256)"],
-      await provider.getSigner(CHAIN.deployer)
-    );
-    const usdcBalance: bigint = await usdc.balanceOf(address);
-    if (usdcBalance < USDC_TARGET) {
-      await (await usdc.mint(address, USDC_TARGET - usdcBalance)).wait();
-      fundedUsdc = true;
-    }
-
-    return NextResponse.json({ fundedEth, fundedUsdc });
+    if ((await provider.getBalance(address)) < ETH_TARGET) await provider.send("hardhat_setBalance", [address, toQuantity(ETH_TARGET)]);
+    // Hardhat's own accounts are unlocked, so the deployer can sign the mint.
+    const usdc = new Contract(CHAIN.usdc, ERC20_ABI, await provider.getSigner(CHAIN.deployer));
+    const balance: bigint = await usdc.balanceOf(address);
+    if (balance < USDC_TARGET) await (await usdc.mint(address, USDC_TARGET - balance)).wait();
   } catch (e: any) {
-    return NextResponse.json(
-      { error: `Faucet failed. Is the Hardhat node running on ${RPC_URL}? (${e?.shortMessage || e?.message})` },
-      { status: 502 }
-    );
+    console.error("[faucet]", e?.shortMessage || e?.message);
+    throw new HttpError(502, "Could not send test funds. Is the local chain running and are the contracts deployed?", "node_down");
   }
-}
+  return NextResponse.json({ ok: true });
+});

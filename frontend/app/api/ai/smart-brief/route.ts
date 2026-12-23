@@ -1,50 +1,44 @@
 import { NextResponse } from "next/server";
+import { nicheById } from "@/lib/ai/niches";
+import { HttpError, rateLimit, readBody, requireSession, route, sameAddress, text } from "@/lib/server/http";
+import { readInfluencers } from "@/lib/server/influencerStore";
+import { askModel, DATA_RULE, quoted } from "@/lib/server/llm";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
-export async function POST(req: Request) {
-  try {
-    const { topic = "", creatorHandle = "", platform = "YouTube" } = await req.json();
+/**
+ * POST { about, creator? }: turns the advertiser's rough notes into a campaign brief. The model may only reorganise what
+ * the notes say, because creators repeat the brief as fact. The link is never written by the model.
+ */
+export const POST = route(async (req) => {
+  const me = await requireSession();
+  rateLimit(req, "ai", 15, me);
+  const body = await readBody<{ about: string; creator: string }>(req);
+  const about = text(body.about, 2000);
+  if (about.length < 10) throw new HttpError(400, "Describe the product in a sentence or two first.");
+  const creator = (await readInfluencers()).find((i) => sameAddress(i.evmAddress, body.creator));
+  const niche = nicheById(creator?.niche);
 
-    const lowerTopic = (topic || "").toLowerCase();
-
-    let brief = {
-      productName: topic || "Web3 Protocol",
-      keyMessage: "Decentralized escrow secures creator compensation;\nPayment unlocks upon real-time proof of reach;\nNo invoices, no intermediaries, instant settlement.",
-      link: "https://trust-protocol.io/escrow",
-      mention: creatorHandle.replace(/^@/, "") || "trust_protocol",
-      suggestedViews: 10000,
-    };
-
-    if (lowerTopic.includes("autoencoder") || lowerTopic.includes("gen ai") || lowerTopic.includes("ai")) {
-      brief = {
-        productName: "Generative AI Autoencoder Suite",
-        keyMessage: "Explain latent space compression vs generative reconstruction;\nHighlight real-time anomaly detection in social engagement data;\nShow how autoencoders filter synthetic bot spam from actual human reach.",
-        link: "https://trust-protocol.io/gen-ai",
-        mention: creatorHandle.replace(/^@/, "") || "TrustAI",
-        suggestedViews: 15000,
-      };
-    } else if (lowerTopic.includes("metamask") || lowerTopic.includes("wallet")) {
-      brief = {
-        productName: "MetaMask Smart Wallet",
-        keyMessage: "Self-custodial onboarding in 30 seconds with no seed phrase anxiety;\nDirect browser extension support for decentralized dApps;\nFull EVM threshold signature support for instant escrow releases.",
-        link: "https://metamask.io/download",
-        mention: "MetaMask",
-        suggestedViews: 12000,
-      };
-    } else if (lowerTopic.includes("bda") || lowerTopic.includes("hadoop") || lowerTopic.includes("big data")) {
-      brief = {
-        productName: "Hadoop & Hive Analytics Lakehouse",
-        keyMessage: "Distributed MapReduce for Shannon comment entropy calculation;\nBi-directional Sqoop ETL pipeline between relational stores and HDFS;\nServerless HiveQL querying over terabytes of social media engagement partitions.",
-        link: "https://trust-protocol.io/bigdata",
-        mention: "ApacheHadoop",
-        suggestedViews: 20000,
-      };
+  const { value, model } = await askModel(
+    {
+      temperature: 0.4,
+      system: `You turn an advertiser's notes into a brief for a sponsored post. ${DATA_RULE}
+Rules:
+- Use only facts from the notes. If something important is missing, write a question in "missing" instead of guessing.
+- 2 to 4 points, one line each, concrete, under 20 words, no slogans.
+${creator ? `- The creator is ${creator.handle} on ${creator.platform}${niche ? `, writing for ${niche.voice.audience}` : ""}. Order the points by what that audience cares about.` : ""}
+Return JSON only: {"productName":string,"points":string[],"missing":string[]}`,
+      user: quoted("notes", about),
+    },
+    (j) => {
+      const points = Array.isArray(j.points) ? j.points.map((p) => text(p, 200)).filter(Boolean).slice(0, 4) : [];
+      const productName = text(j.productName, 120);
+      return points.length && productName
+        ? { productName, keyMessage: points.join("\n"), missing: Array.isArray(j.missing) ? j.missing.map((m) => text(m, 160)).filter(Boolean).slice(0, 3) : [] }
+        : null;
     }
-
-    return NextResponse.json({ success: true, brief });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to generate AI brief" }, { status: 500 });
-  }
-}
+  );
+  return NextResponse.json({ ...value, model });
+});

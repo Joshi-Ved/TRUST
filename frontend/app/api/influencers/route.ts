@@ -1,18 +1,19 @@
 import { NextResponse } from "next/server";
-import { getAddress, isAddress, verifyMessage } from "ethers";
-import { REGISTRATION_TTL_MS, ownershipCode, registrationMessage } from "@/lib/creatorRegistration";
-import { fetchProfile, scanPosts, type ScanPlatform } from "@/lib/audit/profile";
 import { detectNiche, nicheById } from "@/lib/ai/niches";
-import { canisterEnabled, readCanisterCreators, syncCreatorToCanister } from "@/lib/server/canisterBridge";
+import { fetchProfile, scanPosts } from "@/lib/audit/profile";
+import { ownershipCode } from "@/lib/creatorRegistration";
 import type { InfluencerProfile } from "@/lib/icp-agent";
+import { canisterEnabled, readCanisterCreators, syncCreatorToCanister } from "@/lib/server/canisterBridge";
+import { HttpError, rateLimit, readBody, requireSession, route, sameAddress, text } from "@/lib/server/http";
 import { PLATFORM_LABEL, profileFromScan, readInfluencers, removeInfluencer, upsertInfluencer } from "@/lib/server/influencerStore";
+import { recordPosts } from "@/lib/server/postStore";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 let canisterCache: { at: number; byAddress: Map<string, InfluencerProfile> } | null = null;
 
-/** Overlays the canister's stored metrics (the on-chain source of truth) onto the locally known creators. */
+/** Overlays the metrics stored in the ICP canister onto the locally known creators. */
 async function withCanisterMetrics(list: InfluencerProfile[]): Promise<InfluencerProfile[]> {
   if (!canisterEnabled()) return list;
   try {
@@ -36,81 +37,66 @@ async function withCanisterMetrics(list: InfluencerProfile[]): Promise<Influence
   }
 }
 
-export async function GET() {
-  return NextResponse.json(await withCanisterMetrics(await readInfluencers()));
-}
+/** Canister errors can name hosts and principals, so visitors only learn whether the sync worked. */
+const publicView = (inf: InfluencerProfile) =>
+  inf.canisterSync ? { ...inf, canisterSync: { at: inf.canisterSync.at, ok: inf.canisterSync.ok } } : inf;
+
+/** GET: the creator directory. Public. */
+export const GET = route(async () => NextResponse.json((await withCanisterMetrics(await readInfluencers())).map(publicView)));
 
 /**
- * POST { platform: "x" | "youtube", handle, evmAddress, issuedAt, signature }: a creator registers
- * themselves with their own payout wallet. Escrows for their campaigns pay only that wallet. Two proofs:
- *  - wallet: `signature` is the creator's wallet signing registrationMessage(...), so the wallet is theirs;
- *  - account: ownershipCode(wallet) appears in the profile bio or a recent post, so the account is theirs.
- * Followers, typical reach and engagement are measured from recent posts rather than entered by hand.
+ * POST { platform: "x" | "youtube", handle, niche? }: the signed-in wallet registers as a creator, and becomes the only
+ * wallet their campaigns pay. The session proves the wallet; ownershipCode(wallet) in the profile bio or a recent post
+ * proves the account. Followers, typical reach and engagement are measured from recent posts, not entered by hand.
  */
-export async function POST(req: Request) {
-  let body: { platform?: string; handle?: string; evmAddress?: string; issuedAt?: number; signature?: string; niche?: string };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
-  }
+export const POST = route(async (req) => {
+  const me = await requireSession();
+  rateLimit(req, "register", 6, me);
+  const body = await readBody<{ platform: string; handle: string; niche: string }>(req);
   if (body.platform !== "x" && body.platform !== "youtube") {
-    return NextResponse.json({ error: "Platform must be X or YouTube (the platforms that publish view counts)" }, { status: 400 });
-  }
-  if (typeof body.evmAddress !== "string" || !isAddress(body.evmAddress.trim())) {
-    return NextResponse.json({ error: "Connect the wallet you want to be paid to" }, { status: 400 });
-  }
-  const evmAddress = getAddress(body.evmAddress.trim());
-  const platform = body.platform as ScanPlatform;
-  const handle = String(body.handle ?? "");
-
-  if (typeof body.issuedAt !== "number" || Math.abs(Date.now() - body.issuedAt) > REGISTRATION_TTL_MS) {
-    return NextResponse.json({ error: "Registration signature expired. Sign again." }, { status: 401 });
-  }
-  try {
-    if (verifyMessage(registrationMessage(platform, handle, evmAddress, body.issuedAt), String(body.signature)) !== evmAddress) throw 0;
-  } catch {
-    return NextResponse.json({ error: "Wallet signature does not match the payout wallet" }, { status: 401 });
+    throw new HttpError(400, "Choose X or YouTube. The other platforms do not publish view counts, so reach cannot be verified.");
   }
 
+  let profile, posts;
   try {
-    const profile = await fetchProfile(platform, handle);
-    // Payouts are matched to creators by wallet, so one wallet cannot belong to two creators.
-    const owner = (await readInfluencers()).find((i) => i.evmAddress.toLowerCase() === evmAddress.toLowerCase());
-    if (owner && !(owner.platform === PLATFORM_LABEL[profile.platform] && owner.handle.toLowerCase() === `@${profile.handle}`.toLowerCase())) {
-      return NextResponse.json({ error: `That wallet already belongs to ${owner.handle} (${owner.platform})` }, { status: 409 });
-    }
-    const posts = await scanPosts(profile, 2);
-    const code = ownershipCode(evmAddress).toLowerCase();
-    if (![profile.bio, ...posts.map((p) => p.text)].some((t) => t.toLowerCase().includes(code))) {
-      return NextResponse.json(
-        { error: `Code ${ownershipCode(evmAddress)} not found in @${profile.handle}'s bio or recent posts. Add it, wait a minute, then try again.` },
-        { status: 403 }
-      );
-    }
-    const niche = nicheById(body.niche) ?? detectNiche(posts.map((p) => p.text));
-    let inf: InfluencerProfile = { ...profileFromScan(profile, evmAddress, posts), niche: niche?.id };
-    if (canisterEnabled()) {
-      try {
-        await syncCreatorToCanister(inf);
-        inf = { ...inf, canisterSync: { at: Date.now(), ok: true } };
-        canisterCache = null;
-      } catch (e: any) {
-        inf = { ...inf, canisterSync: { at: Date.now(), ok: false, error: e?.message || String(e) } };
-      }
-    }
-    await upsertInfluencer(inf);
-    return NextResponse.json(inf);
+    profile = await fetchProfile(body.platform, text(body.handle, 200));
+    posts = await scanPosts(profile, 2);
   } catch (e: any) {
-    return NextResponse.json({ error: e?.message || "Could not read the creator's profile" }, { status: 422 });
+    throw new HttpError(422, e?.message || "Could not read that profile.");
   }
-}
+  // Payouts are matched to creators by wallet, so one wallet cannot belong to two creators.
+  const label = PLATFORM_LABEL[profile.platform];
+  const owner = (await readInfluencers()).find((i) => sameAddress(i.evmAddress, me));
+  if (owner && !(owner.platform === label && owner.handle.toLowerCase() === `@${profile.handle}`.toLowerCase())) {
+    throw new HttpError(409, `This wallet already belongs to ${owner.handle} (${owner.platform}).`);
+  }
+  const code = ownershipCode(me);
+  if (![profile.bio, ...posts.map((p) => p.text)].some((t) => t.toLowerCase().includes(code.toLowerCase()))) {
+    throw new HttpError(403, `${code} is not in @${profile.handle}'s bio or recent posts yet. Add it, wait a minute, then try again.`, "code_missing");
+  }
 
-export async function DELETE(req: Request) {
-  const q = new URL(req.url).searchParams;
-  const platform = q.get("platform");
-  const handle = q.get("handle");
-  if (!platform || !handle) return NextResponse.json({ error: "platform and handle are required" }, { status: 400 });
-  await removeInfluencer(platform, handle);
-  return NextResponse.json(await readInfluencers());
-}
+  const niche = nicheById(body.niche) ?? detectNiche(posts.map((p) => p.text));
+  let inf: InfluencerProfile = { ...profileFromScan(profile, me, posts), niche: niche?.id };
+  if (canisterEnabled()) {
+    try {
+      await syncCreatorToCanister(inf);
+      inf = { ...inf, canisterSync: { at: Date.now(), ok: true } };
+      canisterCache = null;
+    } catch (e: any) {
+      console.error("[canister sync]", e?.message);
+      inf = { ...inf, canisterSync: { at: Date.now(), ok: false, error: e?.message || String(e) } };
+    }
+  }
+  await upsertInfluencer(inf);
+  await recordPosts(inf, posts);
+  return NextResponse.json(publicView(inf));
+});
+
+/** DELETE: the signed-in creator takes their own profile out of the directory. */
+export const DELETE = route(async () => {
+  const me = await requireSession();
+  const mine = (await readInfluencers()).find((i) => i.registered && sameAddress(i.evmAddress, me));
+  if (!mine) throw new HttpError(404, "This wallet has no creator profile.");
+  await removeInfluencer(mine.platform, mine.handle);
+  return NextResponse.json({ ok: true });
+});

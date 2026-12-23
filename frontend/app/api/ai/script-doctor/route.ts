@@ -1,51 +1,50 @@
 import { NextResponse } from "next/server";
+import { checkDisclosure, withDisclosure } from "@/lib/ai/disclosure";
+import { HttpError, rateLimit, readBody, requireSession, route, text } from "@/lib/server/http";
+import { askModel, DATA_RULE, quoted } from "@/lib/server/llm";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
-export async function POST(req: Request) {
-  try {
-    const { hook = "", body = "", action = "viral" } = await req.json();
+const EDITS: Record<string, string> = {
+  hook: "Rewrite the opening line so it earns attention honestly. Leave the rest as it is.",
+  shorten: "Cut the script to about half its length. Keep the most useful points.",
+  simplify: "Make it easier to understand for someone new to the subject. Explain or replace jargon.",
+  technical: "Make it more precise for technical readers, using only facts already in the script.",
+};
 
-    let refinedHook = hook;
-    let refinedBody = body;
-    let score = 94;
-    let verdict = "Optimal Engagement Potential";
+/**
+ * POST { hook, body, action }: one edit to a script. "disclosure" is a rule and needs no model; the others are written
+ * by the AI. Every answer carries the result of the disclosure check on the new text.
+ */
+export const POST = route(async (req) => {
+  const me = await requireSession();
+  rateLimit(req, "ai", 15, me);
+  const input = await readBody<{ hook: string; body: string; action: string }>(req);
+  const script = { hook: text(input.hook, 600), body: text(input.body, 8000) };
+  if (!script.hook && !script.body) throw new HttpError(400, "There is no script to edit.");
 
-    if (action === "viral") {
-      refinedHook = `Stop scrolling: ${hook.replace(/^[^\w]+/, "").replace(/^[A-Z]/, (c) => c.toLowerCase())}`;
-      refinedBody = `${body}\n\nDrop a comment below with your thoughts or tag someone who needs this!`;
-      score = 98;
-      verdict = "Maximized High-CTR Viral Hook";
-    } else if (action === "concise") {
-      const sentences = body.split("\n").filter(Boolean);
-      refinedBody = sentences.slice(0, Math.min(3, sentences.length)).join("\n");
-      refinedHook = hook.split(" ").slice(0, 8).join(" ") + "...";
-      score = 92;
-      verdict = "Paced for Under-30s Attention Span";
-    } else if (action === "technical") {
-      refinedHook = `Architectural breakdown: ${hook}`;
-      refinedBody = `${body}\n\nTechnical guarantee: Secured via threshold-ECDSA cryptographic consensus.`;
-      score = 95;
-      verdict = "High Developer & Crypto Native Credibility";
-    } else if (action === "ftc_check") {
-      const hasAd = body.toLowerCase().includes("#ad") || body.toLowerCase().includes("sponsored");
-      if (!hasAd) {
-        refinedBody = `#ad | Sponsored by verified on-chain escrow.\n\n${body}`;
-      }
-      score = 99;
-      verdict = "100% FTC & Creator Governance Compliant";
-    }
+  const answer = (s: typeof script, changes: string, model?: string) =>
+    NextResponse.json({ ...s, changes, model, disclosure: checkDisclosure(`${s.hook}\n${s.body}`) });
 
-    return NextResponse.json({
-      success: true,
-      refinedHook,
-      refinedBody,
-      score,
-      verdict,
-      action,
-    });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Script Doctor failed" }, { status: 500 });
+  if (input.action === "disclosure") {
+    const before = checkDisclosure(`${script.hook}\n${script.body}`);
+    return before.ok ? answer(script, "Already disclosed. Nothing changed.") : answer({ ...script, hook: withDisclosure(script.hook) }, "Added #ad to the first line.");
   }
-}
+  const edit = Object.hasOwn(EDITS, input.action ?? "") ? EDITS[input.action!] : null;
+  if (!edit) throw new HttpError(400, "Unknown edit.");
+
+  const { value, model } = await askModel(
+    {
+      temperature: 0.6,
+      system: `You edit sponsored social media scripts. ${DATA_RULE}
+Task: ${edit}
+Keep every link, @mention and sponsorship disclosure. Do not add facts, numbers, results or personal experiences that are not in the script.
+Return JSON only: {"hook":string,"body":string,"changes":string}. "hook" is the opening line, "body" is the rest, "changes" says in one short sentence what you changed.`,
+      user: `${quoted("hook", script.hook)}\n${quoted("body", script.body)}`,
+    },
+    (j) => (typeof j.hook === "string" && typeof j.body === "string" && (j.hook.trim() || j.body.trim()) ? { hook: text(j.hook, 600), body: text(j.body, 8000), changes: text(j.changes, 200) } : null)
+  );
+  return answer({ hook: value.hook, body: value.body }, value.changes || "Edited.", model);
+});

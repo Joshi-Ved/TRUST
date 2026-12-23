@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { fetchProfile, scanPosts } from "@/lib/audit/profile";
 import { analyticsAuthError } from "@/lib/server/analyticsAuth";
+import { route } from "@/lib/server/http";
 import { readInfluencers, scanPlatformOf } from "@/lib/server/influencerStore";
+import { recordPosts } from "@/lib/server/postStore";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,7 +13,7 @@ export const dynamic = "force-dynamic";
  * scanned now and the recent posts' public counts are returned (comment text is not public, so only counts).
  * Demo seed creators are skipped: they have no verified account behind them.
  */
-export async function GET(req: Request) {
+export const GET = route(async (req) => {
   const denied = analyticsAuthError(req);
   if (denied) return denied;
 
@@ -21,7 +23,9 @@ export async function GET(req: Request) {
     if (!platform) continue;
     try {
       const profile = await fetchProfile(platform, inf.handle);
-      const posts = (await scanPosts(profile, 2)).filter((p) => p.views !== null && p.views > 0);
+      const scanned = await scanPosts(profile, 2);
+      await recordPosts(inf, scanned);
+      const posts = scanned.filter((p) => p.views !== null && p.views > 0);
       creators.push({
         handle: inf.handle,
         platform: inf.platform,
@@ -34,4 +38,4 @@ export async function GET(req: Request) {
     }
   }
   return NextResponse.json({ generatedAt: Date.now(), creators });
-}
+});

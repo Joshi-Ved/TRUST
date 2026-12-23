@@ -1,5 +1,5 @@
 import { Wallet } from "ethers";
-import { CHAIN } from "@/lib/chain";
+import { CHAIN, IS_LOCAL_CHAIN } from "@/lib/chain";
 import type { Order, SignedBy } from "@/lib/icp-agent";
 import { canisterEnabled, settleViaCanister } from "./canisterBridge";
 
@@ -34,8 +34,9 @@ export async function issueSettlement(req: ReleaseRequest): Promise<Settlement> 
   const forced = process.env.SETTLEMENT_SIGNER;
   const production = process.env.NODE_ENV === "production";
   const useCanister = forced === "canister" || (forced !== "dev" && canisterEnabled());
-  if (production && !useCanister) {
-    throw new Error("Settlement signer unavailable: configure ICP_CANISTER_ID and ICP_OPERATOR_SEED_HEX (the dev signer is disabled in production).");
+  // The fallback dev key is public, so it may only ever sign for the local chain.
+  if (!useCanister && (production || !IS_LOCAL_CHAIN)) {
+    throw new Error("Settlement signer unavailable: configure ICP_CANISTER_ID and ICP_OPERATOR_SEED_HEX (the dev signer only works on the local chain).");
   }
   if (useCanister) {
     const res = await settleViaCanister(req.order, req.amount, req.proofUrl, req.platform);

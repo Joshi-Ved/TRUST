@@ -1,30 +1,28 @@
-import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { connection } from "next/server";
+import "@fontsource-variable/archivo/wdth.css";
+import { Navbar } from "@/components/layout/Navbar";
 import { WalletProvider } from "@/components/web3/WalletProvider";
-import "../styles/globals.css";
-
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-  display: "swap",
-});
+import "@/styles/globals.css";
 
 export const metadata: Metadata = {
-  title: "TRUST | Smart Escrow Protocol for Influencer Marketing",
-  description: "Cryptographic smart escrow protocol: USDC locked in EVM contracts and released via Internet Computer threshold ECDSA signatures upon verified proof of work.",
+  title: { default: "TRUST: pay creators when the views are real", template: "%s | TRUST" },
+  description: "Escrow for sponsored posts. The money is locked first and released when the post's public view count reaches the agreed target.",
 };
+export const viewport: Viewport = { themeColor: "#10131a" };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // The security policy in proxy.ts uses a new nonce for every request, so pages cannot be built ahead of time.
+  await connection();
   return (
-    <html lang="en" className="dark">
-      <body className={`${inter.variable} font-sans bg-[#07090e] text-[#f1f5f9] min-h-screen antialiased selection:bg-cyan-500/30 selection:text-cyan-200`}>
-        <div className="flex flex-col min-h-screen relative z-10">
-          <WalletProvider>{children}</WalletProvider>
-        </div>
+    <html lang="en">
+      <body>
+        <WalletProvider>
+          <Navbar />
+          <main id="main" className="mx-auto max-w-6xl space-y-10 px-4 pb-24 pt-10 sm:px-6 sm:pt-14">
+            {children}
+          </main>
+        </WalletProvider>
       </body>
     </html>
   );

@@ -1,7 +1,8 @@
-import { INITIAL_INFLUENCERS, type InfluencerProfile } from "@/lib/icp-agent";
+import { DEMO_INFLUENCERS, type InfluencerProfile } from "@/lib/icp-agent";
 import { anomalyFlags } from "@/lib/audit/analyze";
 import type { ProfileInfo, ScanPlatform } from "@/lib/audit/profile";
 import type { Snapshot } from "@/lib/audit/types";
+import { isLocalDemo } from "./evm";
 import { readJson, updateJson } from "./jsonStore";
 
 const FILE = "influencers.json";
@@ -14,10 +15,11 @@ export const scanPlatformOf = (label: string): ScanPlatform | null =>
 const sameHandle = (a: InfluencerProfile, b: InfluencerProfile) =>
   a.platform === b.platform && a.handle.toLowerCase() === b.handle.toLowerCase();
 
-/** Registered creators first, then the demo seed creators. */
+/** Registered creators, plus the demo creators on the local chain (their keys are public, so nowhere else). */
 export async function readInfluencers(): Promise<InfluencerProfile[]> {
   const registered = await readJson<InfluencerProfile[]>(FILE, []);
-  return [...registered, ...INITIAL_INFLUENCERS.filter((s) => !registered.some((r) => sameHandle(r, s)))];
+  if (!isLocalDemo()) return registered;
+  return [...registered, ...DEMO_INFLUENCERS.filter((s) => !registered.some((r) => sameHandle(r, s)))];
 }
 
 export const upsertInfluencer = (inf: InfluencerProfile) =>

@@ -1,5 +1,10 @@
 import type { Platform, Snapshot } from "./types";
 
+// Hosts the crawler itself calls, in addition to the post links users give it.
+const API_HOSTS = new Set(["api.fxtwitter.com"]);
+const MAX_REDIRECTS = 4;
+const MAX_BYTES = 6 * 1024 * 1024;
+
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
 
@@ -28,6 +33,42 @@ export function parseTarget(raw: string): { url: URL; platform: Platform } {
   return { url, platform: hit[1] };
 }
 
+const crawlable = (url: URL) =>
+  url.protocol === "https:" && !url.port && (API_HOSTS.has(url.hostname) || HOSTS.some(([re]) => re.test(url.hostname.toLowerCase())));
+
+/** Follows redirects by hand: a short link must not be able to send the server to an address outside the allowed hosts. */
+async function guardedFetch(start: string, headers: Record<string, string>): Promise<Response> {
+  let url = new URL(start);
+  if (url.protocol === "http:") url.protocol = "https:";
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (!crawlable(url)) throw new Error("The link leads outside the supported platforms");
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(12000), redirect: "manual" });
+    const next = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!next) return res;
+    await res.body?.cancel();
+    url = new URL(next, url);
+  }
+  throw new Error("Too many redirects");
+}
+
+async function readCapped(res: Response): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_BYTES) {
+      await reader.cancel();
+      throw new Error("The page is too large to read");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 export async function getTextWithRetry(url: string, headers: Record<string, string> = {}, maxRetries = 2): Promise<string> {
   const host = new URL(url).hostname;
   const now = Date.now();
@@ -40,18 +81,14 @@ export async function getTextWithRetry(url: string, headers: Record<string, stri
   let lastError: any;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const res = await fetch(url, {
-        headers: { "User-Agent": UA, "Accept-Language": "en", ...headers },
-        signal: AbortSignal.timeout(12000),
-        redirect: "follow",
-      });
+      const res = await guardedFetch(url, { "User-Agent": UA, "Accept-Language": "en", ...headers });
       if (res.status === 429) {
-        // Rate limited, wait backoff
+        lastError = new Error(`${host} is limiting requests. Try again in a minute.`);
         await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
         continue;
       }
       if (!res.ok) throw new Error(`${host} responded ${res.status}`);
-      return await res.text();
+      return await readCapped(res);
     } catch (err: any) {
       lastError = err;
       if (attempt < maxRetries) {
@@ -68,7 +105,7 @@ const num = (v: unknown): number | null => (typeof v === "number" && isFinite(v)
 // X / Twitter: the public fxtwitter mirror returns the same counters the logged-out page shows.
 // ---------------------------------------------------------------------------------------------
 async function crawlX(url: URL): Promise<Snapshot> {
-  const m = url.pathname.match(/^\/([^/]+)\/status(?:es)?\/(\d+)/);
+  const m = url.pathname.match(/^\/(\w{1,15})\/status(?:es)?\/(\d+)/);
   if (!m) throw new Error("Not a link to a specific post (expected x.com/<user>/status/<id>)");
   const [, user, id] = m;
   const body = await getTextWithRetry(`https://api.fxtwitter.com/${user}/status/${id}`);
@@ -113,7 +150,7 @@ function jsonStr(html: string, key: string): string | null {
 
 async function crawlYouTube(url: URL): Promise<Snapshot> {
   const id = videoIdOf(url);
-  if (!id) throw new Error("Not a link to a specific video");
+  if (!id || !/^[\w-]{11}$/.test(id)) throw new Error("Not a link to a specific video");
   const html = await getTextWithRetry(`https://www.youtube.com/watch?v=${id}`);
   const views = jsonStr(html, "viewCount");
   if (views === null) throw new Error("Video not found or unavailable");

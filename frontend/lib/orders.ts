@@ -1,72 +1,43 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { INITIAL_ORDERS, Order } from "./icp-agent";
+import { useCallback, useEffect, useState } from "react";
+import { useWallet } from "@/components/web3/WalletProvider";
+import { api } from "./api";
+import type { Order } from "./icp-agent";
+import type { OrderAction } from "./orderActions";
 
-// Pre-server versions kept orders in localStorage; entries found there are moved to the server once.
-const LEGACY_KEY = "trust.orders.v1";
 const POLL_MS = 5000;
 
-async function postOrders(changed: Order[]): Promise<Order[]> {
-  const res = await fetch("/api/orders", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(changed),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error || "Could not save orders");
-  return data;
-}
-
-/**
- * Orders shared between advertiser and creator portals, persisted on the server
- * (frontend/.data/orders.json) and polled so every open tab sees status changes.
- */
+/** The signed-in wallet's orders, refreshed while the tab is visible so both sides see each other's steps. */
 export function useOrders() {
-  const [orders, setOrdersState] = useState<Order[]>(INITIAL_ORDERS);
-  const current = useRef<Order[]>(INITIAL_ORDERS);
-
-  const apply = useCallback((next: Order[]) => {
-    current.current = next;
-    setOrdersState(next);
-  }, []);
+  const { address } = useWallet();
+  const [state, setState] = useState<{ for: string | null; orders: Order[]; error: string | null }>({ for: null, orders: [], error: null });
 
   const reload = useCallback(async () => {
+    if (!address) return;
     try {
-      const res = await fetch("/api/orders", { cache: "no-store" });
-      if (res.ok) apply(await res.json());
-    } catch {}
-  }, [apply]);
+      const orders = await api<Order[]>("/api/orders");
+      setState({ for: address, orders, error: null });
+    } catch (e: any) {
+      setState((s) => ({ for: address, orders: s.for === address ? s.orders : [], error: e.message }));
+    }
+  }, [address]);
 
   useEffect(() => {
-    (async () => {
-      let legacy: Order[] = [];
-      try {
-        legacy = JSON.parse(localStorage.getItem(LEGACY_KEY) || "[]");
-      } catch {}
-      if (legacy.length) {
-        try {
-          apply(await postOrders(legacy));
-          localStorage.removeItem(LEGACY_KEY);
-          return;
-        } catch {}
-      }
-      await reload();
-    })();
+    reload();
     const timer = setInterval(() => document.visibilityState === "visible" && reload(), POLL_MS);
     return () => clearInterval(timer);
-  }, [apply, reload]);
+  }, [reload]);
 
-  const setOrders = useCallback(
-    (update: Order[] | ((prev: Order[]) => Order[])) => {
-      const prev = current.current;
-      const next = typeof update === "function" ? update(prev) : update;
-      apply(next);
-      const changed = next.filter((o) => !prev.includes(o));
-      if (changed.length) postOrders(changed).then(apply).catch(() => reload());
+  const act = useCallback(
+    async (orderId: string, action: OrderAction | { action: "sync" }) => {
+      await api(`/api/orders/${orderId}`, { method: "PATCH", body: action });
+      await reload();
     },
-    [apply, reload]
+    [reload]
   );
 
-  return [orders, setOrders, reload] as const;
+  // Orders of a wallet that has since signed out must not show for the next one.
+  const mine = state.for === address;
+  return { orders: mine ? state.orders : [], loaded: !address || mine, error: mine ? state.error : null, reload, act };
 }

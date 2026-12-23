@@ -3,84 +3,91 @@
 @tailwind utilities;
 
 /*
- * Design tokens. One interactive color (blue), two meaning colors:
- * green = money released / verified, amber = money held / pending, red = problem.
- * Surfaces step up in lightness instead of using glow or blur.
+ * Tarmac grey, helmet-visor navy and one signal colour. Flame marks the next thing to do and nothing else; marine is for
+ * links, focus and chart marks. Good, warn and bad are states and always come with words.
  */
 :root {
-  --background: #0b0c10;
-  --foreground: #f5f5f7;
-  --card: #14161c;
-  --card-foreground: #f5f5f7;
-  --popover: #14161c;
-  --popover-foreground: #f5f5f7;
-  --primary: #0a84ff;
-  --primary-foreground: #04101f;
-  --secondary: #1c1f27;
-  --secondary-foreground: #e5e5ea;
-  --muted: #1c1f27;
-  --muted-foreground: #a1a1aa;
-  --accent: #30d158;
-  --accent-foreground: #04170b;
-  --border: rgba(255, 255, 255, 0.1);
-  --input: rgba(255, 255, 255, 0.06);
-  --ring: #0a84ff;
+  --ground: 230 233 237;
+  --panel: 255 255 255;
+  --well: 242 244 247;
+  --line: 201 207 216;
+  --ink: 16 19 26;
+  --ink-soft: 78 86 101;
+  --flame: 255 75 31;
+  --flame-deep: 226 56 14;
+  --marine: 42 63 224;
+  --good: 10 107 66;
+  --warn: 128 78 0;
+  --bad: 171 18 40;
 }
 
-html {
-  color-scheme: dark;
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  body {
+    overflow-x: clip;
+    @apply min-h-screen bg-ground font-sans text-[15px] leading-relaxed text-ink antialiased;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-bold leading-tight;
+    text-wrap: balance;
+  }
+  h2 {
+    font-size: 1.375rem;
+    font-stretch: 112%;
+  }
+  h3 {
+    font-size: 1.0625rem;
+  }
+  :focus-visible {
+    outline: 2px solid rgb(var(--marine));
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: rgb(var(--flame) / 0.3);
+  }
+  dialog::backdrop {
+    background: rgb(var(--ink) / 0.55);
+  }
 }
 
-body {
-  color: var(--foreground);
-  background-color: var(--background);
-  min-height: 100vh;
-  -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
+@layer components {
+  /* Wide, heavy numerals and titles, as on the side of a race car. */
+  .display {
+    font-stretch: 125%;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  .link {
+    @apply font-medium text-marine underline decoration-marine/40 underline-offset-2 hover:decoration-marine;
+  }
+  .control {
+    @apply min-h-[42px] w-full rounded border border-line bg-panel px-3 py-2 text-[15px] text-ink placeholder:text-ink-soft/70 hover:border-ink-soft/60;
+  }
+  .control[aria-invalid="true"] {
+    @apply border-bad;
+  }
+  table.data {
+    @apply w-full text-left text-sm;
+  }
+  table.data th {
+    @apply whitespace-nowrap border-b border-line px-3 py-2 font-medium text-ink-soft;
+  }
+  table.data td {
+    @apply border-b border-line/60 px-3 py-2.5 align-top;
+  }
+  table.data tr:last-child td {
+    @apply border-b-0;
+  }
 }
 
-/* Surfaces. The class names are kept from the earlier design so every page picks up the calmer look. */
-.glass-panel,
-.glass-panel-interactive,
-.glass-terminal {
-  background: var(--card);
-  border: 1px solid var(--border);
-  box-shadow: none;
-}
-
-.glass-panel-interactive {
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.glass-panel-interactive:hover {
-  border-color: rgba(255, 255, 255, 0.2);
-  background: #181b22;
-}
-
-.glass-terminal {
-  background: #0f1116;
-}
-
-/* Retired decoration: kept as no-ops so older markup stays valid. */
-.bg-grid-pattern {
-  background-image: none;
-}
-.glow-cyan,
-.glow-emerald {
-  box-shadow: none;
-}
-.text-glow-cyan,
-.text-glow-emerald {
-  text-shadow: none;
-}
-
-/* Keyboard focus is always visible. */
-:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-/* Respect the system motion setting. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -88,21 +95,6 @@ body {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
-}
-
-/* Scrollbars */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.18);
-  border-radius: 9999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
 }

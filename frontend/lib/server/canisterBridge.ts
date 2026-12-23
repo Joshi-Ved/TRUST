@@ -99,8 +99,9 @@ export async function settleViaCanister(order: Order, amount: bigint, proofUrl: 
   if (statusKey(remote.status) === "Accepted") {
     remote = unwrap(await actor.submit_proof({ order_id: id, live_url: proofUrl, platform }, order.influencerAddress), "submit_proof");
   }
-  if (statusKey(remote.status) !== "ProofSubmitted") {
-    throw new Error(`Canister already holds this order as ${statusKey(remote.status)}; it will not sign a second voucher.`);
+  // Approved: the canister already signed but the answer was lost. It returns the same voucher again.
+  if (!["ProofSubmitted", "Approved"].includes(statusKey(remote.status))) {
+    throw new Error(`Canister already holds this order as ${statusKey(remote.status)}; it cannot be released.`);
   }
 
   const res = unwrap(await actor.approve_and_release(id, order.advertiserAddress, BigInt(CHAIN.chainId), CHAIN.escrow), "approve_and_release");

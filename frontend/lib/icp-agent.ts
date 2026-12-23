@@ -9,6 +9,8 @@ export interface InfluencerProfile {
   botScorePct: number;
   /** Content niche the creator chose at onboarding; drives script generation when their posts cannot be analysed. */
   niche?: string;
+  /** Local demo creator (public test wallet, simulated posts). */
+  demo?: boolean;
   /** Set for creators added through the registry; their stats come from a live profile scan. */
   registered?: { addedAt: number; profileUrl: string; scannedAt: number; postsSampled: number };
   /** Result of the analytics service's last authenticity run on this creator's recent posts. */
@@ -39,9 +41,11 @@ export interface VerificationResult {
   summary: string;
   postsScanned: number;
   matchingPosts: number;
-  bestPost?: { url: string; views: number | null; likes: number | null; postedAt: number | null };
+  bestPost?: { url: string; postId?: string | null; views: number | null; likes: number | null; postedAt: number | null };
   reportId?: string;
   reportHash?: string;
+  /** True for the local demo creators, whose posts are generated rather than read from a platform. */
+  simulated?: boolean;
 }
 
 export type OrderStatus =
@@ -52,7 +56,7 @@ export type OrderStatus =
   | { type: "ProofSubmitted"; liveUrl: string; platform: string; submittedAt: number }
   | { type: "Approved" }
   | { type: "Settled"; txHash?: string }
-  | { type: "Disputed"; reason: string }
+  | { type: "Disputed"; reason: string; proof?: Extract<OrderStatus, { type: "ProofSubmitted" }> }
   | { type: "Refunded" };
 
 /** Who produced the release voucher: the ICP canister's threshold key, or the local dev wallet stand-in. */
@@ -68,6 +72,7 @@ export interface Order {
   createdAt: number;
   nonce: number;
   onChain?: boolean; // true when funded via a real TrustEscrow deposit
+  refundableAt?: number; // ms; from here the advertiser can take an unreleased deposit back
   signature?: string; // settlement signature from the ICP canister (t-ECDSA)
   signedBy?: SignedBy;
   campaign?: CampaignTerms;
@@ -76,8 +81,11 @@ export interface Order {
 
 export const CAMPAIGN_HASHTAG = "trust_bc";
 
-// Initial mock data simulating on-chain ICP state
-export const INITIAL_INFLUENCERS: InfluencerProfile[] = [
+/**
+ * Demo creators for the local chain. Their wallets are public Hardhat test keys, so they must never be offered on a real
+ * network: anyone could take the payout.
+ */
+export const DEMO_INFLUENCERS: InfluencerProfile[] = [
   {
     principal: "2vxsx-fae",
     evmAddress: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
@@ -88,6 +96,7 @@ export const INITIAL_INFLUENCERS: InfluencerProfile[] = [
     engagementRateBps: 420,
     botScorePct: 3,
     niche: "crypto",
+    demo: true,
   },
   {
     principal: "renrk-eyaaa",
@@ -99,6 +108,7 @@ export const INITIAL_INFLUENCERS: InfluencerProfile[] = [
     engagementRateBps: 650,
     botScorePct: 1,
     niche: "crypto",
+    demo: true,
   },
   {
     principal: "qaa6y-5yaaa",
@@ -110,6 +120,7 @@ export const INITIAL_INFLUENCERS: InfluencerProfile[] = [
     engagementRateBps: 810,
     botScorePct: 4,
     niche: "crypto",
+    demo: true,
   },
   {
     principal: "bkyz2-fmaaa",
@@ -121,35 +132,6 @@ export const INITIAL_INFLUENCERS: InfluencerProfile[] = [
     engagementRateBps: 510,
     botScorePct: 2,
     niche: "crypto",
-  },
-];
-
-export const INITIAL_ORDERS: Order[] = [
-  {
-    orderId: "ord_sepolia_8841",
-    evmTxHash: "0x6f99148d4e929a0fba7a28a2a8909d9c223c3b0dfb2f293b6e709a3cf781a7b9",
-    advertiserAddress: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-    influencerAddress: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
-    amountUsdcRaw: 1500_000_000, // 1500 USDC
-    status: {
-      type: "ProofSubmitted",
-      liveUrl: "https://x.com/satoshi_vibes/status/1789201948",
-      platform: "X / Twitter",
-      submittedAt: Date.now() - 3600000,
-    },
-    createdAt: Date.now() - 86400000,
-    nonce: 1,
-    campaign: { hashtag: "trust_bc", targetViews: 50_000 },
-  },
-  {
-    orderId: "ord_sepolia_9912",
-    evmTxHash: "0x3e18a2099992fca019912781bcf612bc445582f09ba012b1c8f1092a10129bc2",
-    advertiserAddress: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-    influencerAddress: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
-    amountUsdcRaw: 3200_000_000, // 3200 USDC
-    status: { type: "PaymentVerified" },
-    createdAt: Date.now() - 43200000,
-    nonce: 0,
-    campaign: { hashtag: "trust_bc", targetViews: 40_000 },
+    demo: true,
   },
 ];

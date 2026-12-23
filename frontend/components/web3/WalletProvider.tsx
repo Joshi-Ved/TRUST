@@ -1,35 +1,29 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import {
-  AnySigner,
-  CHAIN,
-  DevAccount,
-  LOCAL_DEV_ACCOUNTS,
-  connectWallet,
-  errMessage,
-  getDevSigner,
-  getEthereum,
-  getUsdcBalance,
-  requestTestFunds,
-  restoreWallet,
-} from "@/lib/chain";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, SIGNED_OUT_EVENT } from "@/lib/api";
+import { type AnySigner, IS_LOCAL_CHAIN, browserProvider, connectWallet, errMessage, getEthereum, getUsdcBalance, readySigner, requestTestFunds, restoreWallet } from "@/lib/chain";
+import { SignInDialog } from "./SignInDialog";
+
+/** Test accounts exist only in development on the local chain. */
+export const TEST_ACCOUNTS_AVAILABLE = process.env.NODE_ENV !== "production" && IS_LOCAL_CHAIN;
+const TEST_KEY = "trust.testAccount";
 
 interface WalletCtx {
-  signer: AnySigner | null;
+  /** The signed-in wallet, as the server knows it. Null when signed out. */
   address: string | null;
+  /** False until the page knows whether there is a session. */
+  ready: boolean;
   usdcBalance: bigint | null;
   ethBalance: bigint | null;
-  /** False until the saved wallet session has been restored (or found absent) on page load. */
-  ready: boolean;
-  connecting: boolean;
-  error: string | null;
-  connect: () => Promise<AnySigner | null>;
-  connectDevAccount: (accountId: string) => Promise<AnySigner | null>;
-  disconnect: () => void;
-  activeDevAccount: DevAccount | null;
-  requestFaucet: (targetAddr?: string) => Promise<void>;
+  isTestAccount: boolean;
+  openSignIn: () => void;
+  signIn: (testAccount?: string) => Promise<void>;
+  signOut: () => Promise<void>;
+  /** A signer for the signed-in wallet, on the right network. Throws with a message for the user. */
+  getSigner: () => Promise<AnySigner>;
   refreshBalance: () => Promise<void>;
+  addTestFunds: () => Promise<void>;
 }
 
 const Ctx = createContext<WalletCtx | null>(null);
@@ -40,225 +34,137 @@ export function useWallet() {
   return c;
 }
 
-const DEV_KEY = "trust.activeDevAccount";
+const same = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
-export function WalletProvider({ children }: { children: React.ReactNode }) {
-  const [signer, setSigner] = useState<AnySigner | null>(null);
+async function testSigner(id: string): Promise<AnySigner> {
+  // The import sits inside this exact check so that a production build leaves the keys out.
+  if (process.env.NODE_ENV !== "production") {
+    if (TEST_ACCOUNTS_AVAILABLE) return (await import("@/lib/devAccounts")).devSigner(id);
+  }
+  throw new Error("Test accounts are only available on the local chain.");
+}
+
+const remembered = {
+  get: () => (TEST_ACCOUNTS_AVAILABLE ? localStorage.getItem(TEST_KEY) : null),
+  set: (id: string | undefined) => (id ? localStorage.setItem(TEST_KEY, id) : localStorage.removeItem(TEST_KEY)),
+};
+
+export function WalletProvider({ children }: { children: ReactNode }) {
   const [address, setAddress] = useState<string | null>(null);
-  const [activeDevAccount, setActiveDevAccount] = useState<DevAccount | null>(null);
-  const [usdcBalance, setUsdcBalance] = useState<bigint | null>(null);
-  const [ethBalance, setEthBalance] = useState<bigint | null>(null);
-  const [connecting, setConnecting] = useState(false);
   const [ready, setReady] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [reason, setReason] = useState<string | null>(null);
+  const [isTestAccount, setIsTestAccount] = useState(false);
+  const [balances, setBalances] = useState<{ usdc: bigint | null; eth: bigint | null }>({ usdc: null, eth: null });
+  const current = useRef<string | null>(null);
+  current.current = address;
 
-  const refreshBalance = useCallback(async () => {
-    if (!signer) return;
-    try {
-      const addr = await signer.getAddress();
-      setUsdcBalance(await getUsdcBalance(signer));
-      const provider = (signer as any).provider;
-      if (provider) {
-        setEthBalance(await provider.getBalance(addr));
-      }
-    } catch {
-      setUsdcBalance(null);
-      setEthBalance(null);
-    }
-  }, [signer]);
-
-  const requestFaucet = useCallback(
-    async (targetAddr?: string) => {
-      const target = targetAddr || address;
-      if (!target) return;
-      try {
-        const res = await fetch("/api/dev/faucet", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ address: target }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Faucet failed");
-        await refreshBalance();
-      } catch (e) {
-        setError(errMessage(e));
-      }
-    },
-    [address, refreshBalance]
-  );
-
-  const connectDevAccount = useCallback(
-    async (accountId: string) => {
-      setConnecting(true);
-      setError(null);
-      try {
-        const dev = LOCAL_DEV_ACCOUNTS.find((a) => a.id === accountId);
-        if (!dev) throw new Error("Dev account not found");
-        const s = getDevSigner(dev.privateKey);
-        const addr = dev.address;
-        setSigner(s);
-        setAddress(addr);
-        setActiveDevAccount(dev);
-        if (typeof window !== "undefined") localStorage.setItem(DEV_KEY, accountId);
-        await requestTestFunds(s).catch(() => {});
-        return s;
-      } catch (e) {
-        setError(errMessage(e));
-        return null;
-      } finally {
-        setConnecting(false);
-      }
-    },
-    []
-  );
-
-  const disconnect = useCallback(() => {
-    setSigner(null);
+  const clear = useCallback(() => {
+    remembered.set(undefined);
+    setIsTestAccount(false);
     setAddress(null);
-    setActiveDevAccount(null);
-    setUsdcBalance(null);
-    setEthBalance(null);
-    if (typeof window !== "undefined") localStorage.removeItem(DEV_KEY);
+    setBalances({ usdc: null, eth: null });
   }, []);
 
-  const connect = useCallback(async () => {
-    setConnecting(true);
-    setError(null);
-    try {
-      // First try browser wallet / MetaMask
-      const s = await connectWallet();
-      const addr = await s.getAddress();
-      setActiveDevAccount(null);
-      if (typeof window !== "undefined") localStorage.removeItem(DEV_KEY);
-      await requestTestFunds(s).catch((e) => setError(errMessage(e)));
-      setSigner(s);
-      setAddress(addr);
-      return s;
-    } catch (e) {
-      // If no wallet extension found and on localhost, auto-connect to Dev Account #0
-      if (CHAIN.chainId === 31337 && /No wallet found/i.test(errMessage(e))) {
-        return await connectDevAccount("account-0");
-      }
-      setError(errMessage(e));
-      return null;
-    } finally {
-      setConnecting(false);
-    }
-  }, [connectDevAccount]);
-
+  // The session cookie decides who is signed in. A wallet being connected is never enough by itself.
   useEffect(() => {
-    refreshBalance();
-  }, [refreshBalance]);
+    api<{ address: string | null }>("/api/auth/session")
+      .then(({ address: a }) => {
+        setAddress(a);
+        setIsTestAccount(!!a && !!remembered.get());
+      })
+      .catch(() => {})
+      .finally(() => setReady(true));
+    window.addEventListener(SIGNED_OUT_EVENT, clear);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, clear);
+  }, [clear]);
 
-  // Restore session: check saved dev account first, then MetaMask
+  const signOut = useCallback(async () => {
+    await api("/api/auth/session", { method: "DELETE" });
+    clear();
+  }, [clear]);
+
+  // Picking another account in the wallet ends the session, so actions never run as the previous person.
   useEffect(() => {
-    const init = async () => {
-      if (typeof window !== "undefined") {
-        const savedDev = localStorage.getItem(DEV_KEY);
-        if (savedDev && CHAIN.chainId === 31337) {
-          const found = LOCAL_DEV_ACCOUNTS.find((a) => a.id === savedDev);
-          if (found) {
-            const s = getDevSigner(found.privateKey);
-            setSigner(s);
-            setAddress(found.address);
-            setActiveDevAccount(found);
-            setReady(true);
-            return;
-          }
-        }
-      }
-
-      let eth: any;
-      try {
-        eth = getEthereum();
-      } catch {
-        // If on localhost and no MetaMask, default to Dev Account #0 so everything works out of the box
-        if (CHAIN.chainId === 31337) {
-          const defaultDev = LOCAL_DEV_ACCOUNTS[0];
-          const s = getDevSigner(defaultDev.privateKey);
-          setSigner(s);
-          setAddress(defaultDev.address);
-          setActiveDevAccount(defaultDev);
-        }
-        setReady(true);
-        return;
-      }
-
-      try {
-        const s = await restoreWallet();
-        const addr = s ? await s.getAddress() : null;
-        if (s && CHAIN.chainId === 31337) await requestTestFunds(s).catch((e) => setError(errMessage(e)));
-        setSigner(s);
-        setAddress(addr);
-        if (!s && CHAIN.chainId === 31337) {
-          // If no accounts authorized yet in MetaMask on localhost, fallback to default dev account
-          const defaultDev = LOCAL_DEV_ACCOUNTS[0];
-          const ds = getDevSigner(defaultDev.privateKey);
-          setSigner(ds);
-          setAddress(defaultDev.address);
-          setActiveDevAccount(defaultDev);
-        }
-      } catch {
-        if (CHAIN.chainId === 31337) {
-          const defaultDev = LOCAL_DEV_ACCOUNTS[0];
-          const ds = getDevSigner(defaultDev.privateKey);
-          setSigner(ds);
-          setAddress(defaultDev.address);
-          setActiveDevAccount(defaultDev);
-        }
-      }
-      setReady(true);
-    };
-
-    init();
-
     let eth: any;
     try {
       eth = getEthereum();
     } catch {
       return;
     }
-    const sync = async () => {
-      try {
-        const s = await restoreWallet();
-        const addr = s ? await s.getAddress() : null;
-        if (s) {
-          setActiveDevAccount(null);
-          if (typeof window !== "undefined") localStorage.removeItem(DEV_KEY);
-        }
-        setSigner(s);
-        setAddress(addr);
-      } catch {}
+    const changed = async (accounts: string[]) => {
+      if (!current.current || remembered.get() || same(accounts?.[0], current.current)) return;
+      await signOut().catch(() => {});
+      if (accounts?.length) {
+        setReason("You switched accounts in your wallet. Sign in again to continue with the new one.");
+        setDialogOpen(true);
+      }
     };
-    if (eth?.on) {
-      eth.on("accountsChanged", sync);
-      eth.on("chainChanged", sync);
-    }
-    return () => {
-      eth?.removeListener?.("accountsChanged", sync);
-      eth?.removeListener?.("chainChanged", sync);
-    };
+    eth?.on?.("accountsChanged", changed);
+    return () => eth?.removeListener?.("accountsChanged", changed);
+  }, [ready, signOut]);
+
+  const signIn = useCallback(async (testAccount?: string) => {
+    const signer = testAccount ? await testSigner(testAccount) : await connectWallet();
+    const { message } = await api<{ message: string }>("/api/auth/nonce", { method: "POST", body: { address: await signer.getAddress() } });
+    const signature = await signer.signMessage(message);
+    const session = await api<{ address: string }>("/api/auth/session", { method: "POST", body: { signature } });
+    remembered.set(testAccount);
+    setIsTestAccount(!!testAccount);
+    setAddress(session.address);
+    setReason(null);
+    setDialogOpen(false);
   }, []);
 
+  const getSigner = useCallback(async () => {
+    const me = current.current;
+    if (!me) {
+      setDialogOpen(true);
+      throw new Error("Sign in first.");
+    }
+    const id = remembered.get();
+    const signer = id ? await testSigner(id) : (await restoreWallet()) ?? (await connectWallet());
+    if (!same(await signer.getAddress(), me)) throw new Error("Your wallet is on a different account from the one you signed in with. Switch back, or sign in again.");
+    return readySigner(signer);
+  }, []);
+
+  const refreshBalance = useCallback(async () => {
+    if (!address) return;
+    const [usdc, eth] = await Promise.all([getUsdcBalance(address).catch(() => null), browserProvider().getBalance(address).catch(() => null)]);
+    if (same(current.current, address)) setBalances({ usdc, eth });
+  }, [address]);
+
+  useEffect(() => {
+    refreshBalance();
+  }, [refreshBalance]);
+
+  const addTestFunds = useCallback(async () => {
+    try {
+      await requestTestFunds(await getSigner());
+    } catch (e) {
+      throw new Error(errMessage(e));
+    }
+    await refreshBalance();
+  }, [getSigner, refreshBalance]);
+
+  const openSignIn = useCallback(() => setDialogOpen(true), []);
+
+  const value = useMemo(
+    () => ({ address, ready, usdcBalance: balances.usdc, ethBalance: balances.eth, isTestAccount, openSignIn, signIn, signOut, getSigner, refreshBalance, addTestFunds }),
+    [address, ready, balances, isTestAccount, openSignIn, signIn, signOut, getSigner, refreshBalance, addTestFunds]
+  );
+
   return (
-    <Ctx.Provider
-      value={{
-        signer,
-        address,
-        usdcBalance,
-        ethBalance,
-        ready,
-        connecting,
-        error,
-        connect,
-        connectDevAccount,
-        disconnect,
-        activeDevAccount,
-        requestFaucet,
-        refreshBalance,
-      }}
-    >
+    <Ctx.Provider value={value}>
       {children}
+      <SignInDialog
+        open={dialogOpen}
+        reason={reason}
+        onClose={() => {
+          setDialogOpen(false);
+          setReason(null);
+        }}
+      />
     </Ctx.Provider>
   );
 }

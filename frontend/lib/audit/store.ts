@@ -1,34 +1,26 @@
-import { promises as fs } from "fs";
-import path from "path";
+import { readJson, updateJson } from "@/lib/server/jsonStore";
 import type { AuditReport, Snapshot } from "./types";
 
-// Dev/self-hosted persistence. Single persistence layer for the app; replace with a shared database when deploying multi-instance.
-const FILE = path.join(process.cwd(), ".data", "audits.json");
-const MAX = 500;
+const FILE = "audits.json";
+const MAX_ORDER_REPORTS = 1000;
+const MAX_OTHER_REPORTS = 200;
 
-async function readAll(): Promise<AuditReport[]> {
-  try {
-    return JSON.parse(await fs.readFile(FILE, "utf8"));
-  } catch {
-    return [];
-  }
-}
-
-export async function snapshotsFor(url: string, orderId?: string): Promise<Snapshot[]> {
-  const all = await readAll();
+export async function snapshotsFor(url: string): Promise<Snapshot[]> {
+  const all = await readJson<AuditReport[]>(FILE, []);
   return all
-    .filter((r) => r.snapshot && (r.url === url || (orderId && r.orderId === orderId)))
+    .filter((r) => r.snapshot && r.url === url)
     .map((r) => r.snapshot!)
     .sort((a, b) => a.fetchedAt - b.fetchedAt);
 }
 
-export async function saveReport(report: AuditReport): Promise<void> {
-  const all = await readAll();
-  all.push(report);
-  await fs.mkdir(path.dirname(FILE), { recursive: true });
-  await fs.writeFile(FILE, JSON.stringify(all.slice(-MAX), null, 1));
-}
+/** Audits without an order are open to anyone, so they are trimmed separately and cannot push out the evidence for a payout. */
+export const saveReport = (report: AuditReport) =>
+  updateJson<AuditReport[]>(FILE, [], (all) => {
+    const next = [...all, report];
+    const keep = new Set([...next.filter((r) => r.orderId).slice(-MAX_ORDER_REPORTS), ...next.filter((r) => !r.orderId).slice(-MAX_OTHER_REPORTS)]);
+    return next.filter((r) => keep.has(r));
+  });
 
 export async function reportsFor(orderId: string): Promise<AuditReport[]> {
-  return (await readAll()).filter((r) => r.orderId === orderId).sort((a, b) => b.generatedAt - a.generatedAt);
+  return (await readJson<AuditReport[]>(FILE, [])).filter((r) => r.orderId === orderId).sort((a, b) => b.generatedAt - a.generatedAt);
 }

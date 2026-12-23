@@ -1,91 +1,83 @@
-import Link from "next/link";
-import { Navbar } from "@/components/layout/Navbar";
-import { CHAIN } from "@/lib/chain";
-import { formatAddress } from "@/lib/utils";
+import { Lane } from "@/components/orders/Lane";
+import { ButtonLink } from "@/components/ui";
 
-/** The product in four states. The same words appear on the order cards, so people learn them once. */
-const STEPS = [
-  { label: "Locked", text: "The advertiser deposits USDC into an escrow contract." },
-  { label: "Posted", text: "The creator publishes the sponsored post." },
-  { label: "Verified", text: "We read the post's public view count and check it against the agreed target." },
-  { label: "Released", text: "If the target is met, the creator claims the payment. If not, nothing moves." },
+const LEGS = [
+  { title: "Lock", text: "The advertiser puts the full payment into a smart contract, with a view target and a deadline." },
+  { title: "Post", text: "The creator accepts and publishes. AI can draft a script in their own style, with the sponsorship disclosed." },
+  { title: "Prove", text: "We read the public view count and look for signs of bought views. Nobody types in their own numbers." },
+  { title: "Pay", text: "At the target, a payout signature is issued and the creator collects. If it is missed, the money goes back." },
 ];
 
-const GUARANTEES = [
-  { title: "Funds stay in a contract", text: "Neither side can withdraw early. Only a valid release, or the refund timer, moves the money." },
-  { title: "Views are checked, not claimed", text: "Numbers come from the platform's public page, never from a screenshot." },
-  { title: "Refund after 7 days", text: "If the work isn't delivered, the advertiser can take the full amount back." },
-];
-
-export default function HomePage() {
+export default function Home() {
   return (
-    <div className="min-h-screen flex flex-col bg-[#0b0c10] text-gray-100">
-      <Navbar />
-
-      <main className="flex-1">
-        <section className="max-w-[1200px] mx-auto px-5 pt-20 pb-16">
-          <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight text-white max-w-3xl leading-tight">
-            Pay creators when the views are real.
-          </h1>
-          <p className="mt-5 text-lg text-gray-300 max-w-xl">
-            Payment waits in escrow and is released only after the post&apos;s public view count meets the target you agreed.
-          </p>
-          <div className="mt-8 flex flex-wrap items-center gap-3">
-            <Link href="/advertiser" className="px-5 py-2.5 rounded-lg bg-cyan-500 text-gray-950 font-medium hover:bg-cyan-400 transition-colors">
-              I&apos;m an advertiser
-            </Link>
-            <Link href="/influencer" className="px-5 py-2.5 rounded-lg bg-white/10 text-white font-medium hover:bg-white/15 transition-colors">
-              I&apos;m a creator
-            </Link>
-          </div>
-        </section>
-
-        <section aria-labelledby="how" className="border-t border-white/10">
-          <div className="max-w-[1200px] mx-auto px-5 py-16">
-            <h2 id="how" className="text-2xl font-semibold text-white">How a payment moves</h2>
-            <ol className="mt-8 grid gap-px sm:grid-cols-2 lg:grid-cols-4 rounded-2xl overflow-hidden bg-white/10 border border-white/10">
-              {STEPS.map((s, i) => (
-                <li key={s.label} className="bg-[#14161c] p-6">
-                  <div className="flex items-center gap-2">
-                    <span
-                      aria-hidden
-                      className={`h-2.5 w-2.5 rounded-full ${i === STEPS.length - 1 ? "bg-emerald-400" : i === 0 ? "bg-amber-400" : "bg-cyan-400"}`}
-                    />
-                    <span className="text-white font-medium">{s.label}</span>
-                  </div>
-                  <p className="mt-3 text-sm text-gray-300 leading-relaxed">{s.text}</p>
-                </li>
-              ))}
-            </ol>
-          </div>
-        </section>
-
-        <section aria-labelledby="safe" className="border-t border-white/10">
-          <div className="max-w-[1200px] mx-auto px-5 py-16">
-            <h2 id="safe" className="text-2xl font-semibold text-white">Why it&apos;s safe for both sides</h2>
-            <div className="mt-8 grid gap-8 md:grid-cols-3">
-              {GUARANTEES.map((g) => (
-                <div key={g.title}>
-                  <h3 className="text-white font-medium">{g.title}</h3>
-                  <p className="mt-2 text-sm text-gray-300 leading-relaxed">{g.text}</p>
-                </div>
-              ))}
+    <>
+      {/* Full width: the negative margins undo the page's own column. */}
+      <section className="-mt-10 ml-[calc(50%-50vw)] w-screen bg-ink text-panel sm:-mt-14">
+        <div className="mx-auto grid max-w-6xl gap-12 px-4 sm:px-6 lg:grid-cols-[1.35fr_1fr] lg:items-end">
+          <div className="py-16 sm:py-24">
+            <h1 className="display text-[clamp(2.75rem,8vw,5.75rem)]">Pay creators when the views are real</h1>
+            <p className="mt-6 max-w-xl text-lg text-panel/80">Sponsorship money is locked before the post goes up, and released when the public count reaches the number you both agreed.</p>
+            <div className="mt-8 flex flex-wrap gap-3">
+              <ButtonLink href="/advertiser" look="primary">
+                Book a creator
+              </ButtonLink>
+              <ButtonLink href="/influencer" className="border-panel/30 bg-transparent text-panel hover:border-panel">
+                Get paid for posts
+              </ButtonLink>
             </div>
-            <p className="mt-10 text-sm text-gray-400 max-w-2xl">
-              The release is approved by a signature from an Internet Computer canister and enforced by the escrow contract on Ethereum.
-            </p>
           </div>
-        </section>
-      </main>
-
-      <footer className="border-t border-white/10 py-6 text-sm text-gray-400">
-        <div className="max-w-[1200px] mx-auto px-5 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>TRUST</span>
-          <span className="tabular-nums">
-            Escrow {formatAddress(CHAIN.escrow)} · {CHAIN.chainId === 31337 ? "Local network" : "Sepolia"}
-          </span>
+          <Kerb />
         </div>
-      </footer>
-    </div>
+      </section>
+
+      <section className="grid gap-x-8 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
+        {LEGS.map((l) => (
+          <div key={l.title}>
+            <div aria-hidden className="mb-4 h-3 -skew-x-[24deg] rounded-[1px] bg-ink" />
+            <h2>{l.title}</h2>
+            <p className="mt-2 text-ink-soft">{l.text}</p>
+          </div>
+        ))}
+      </section>
+
+      <section className="grid items-center gap-8 rounded-lg border border-line bg-panel p-6 sm:p-10 lg:grid-cols-[1fr_1.2fr]">
+        <div>
+          <h2 className="!text-2xl">Both sides watch the same track</h2>
+          <p className="mt-2 text-ink-soft">Every order moves through five stages, and each one is backed by the contract or the public post, not by someone&apos;s word.</p>
+        </div>
+        <Lane status="ProofSubmitted" />
+      </section>
+
+      <section className="grid gap-8 sm:grid-cols-3">
+        {[
+          ["/data", "Ask the data", "Query creators, posts and payments in plain words or SQL, alongside your own files."],
+          ["/audit", "Check any post", "See the public counts behind a link, and whether they look natural."],
+          ["/explorer", "Follow the money", "Every deposit, payout and refund, read from the blockchain."],
+        ].map(([href, title, text]) => (
+          <div key={href}>
+            <h3>
+              <a href={href} className="link">
+                {title}
+              </a>
+            </h3>
+            <p className="mt-1 text-ink-soft">{text}</p>
+          </div>
+        ))}
+      </section>
+    </>
+  );
+}
+
+/** Five kerb stripes narrowing towards the finish, one for each stage of an order. */
+function Kerb() {
+  return (
+    <svg viewBox="0 0 400 300" aria-hidden className="w-full max-lg:hidden" preserveAspectRatio="xMaxYMax meet">
+      {[0, 1, 2, 3, 4].map((i) => {
+        const h = 260 - i * 46;
+        const x = 6 + i * 74;
+        const slant = h * 0.42;
+        return <polygon key={i} points={`${x},300 ${x + 52},300 ${x + 52 + slant},${300 - h} ${x + slant},${300 - h}`} fill={i === 3 ? "rgb(var(--flame))" : "rgb(var(--panel))"} opacity={i > 3 ? 0.28 : 1} />;
+      })}
+    </svg>
   );
 }

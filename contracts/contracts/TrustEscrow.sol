@@ -27,6 +27,9 @@ library ECDSA {
         InvalidSignatureS
     }
 
+    /// secp256k1n / 2. Signatures with a larger s are malleable duplicates and are refused.
+    uint256 internal constant HALF_ORDER = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
+
     function tryRecover(bytes32 hash, bytes memory signature) internal pure returns (address, RecoverError) {
         if (signature.length != 65) {
             return (address(0), RecoverError.InvalidSignatureLength);
@@ -42,7 +45,7 @@ library ECDSA {
             v := byte(0, mload(add(signature, 0x60)))
         }
 
-        if (uint256(s) > 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E735E3A0B17DFE6AE0F400966B4) {
+        if (uint256(s) > HALF_ORDER) {
             return (address(0), RecoverError.InvalidSignatureS);
         }
 
@@ -99,6 +102,11 @@ contract TrustEscrow {
     IERC20 public immutable token;
     address public icpSignerThresholdAddress;
     address public owner;
+    /// Set by transferOwnership; becomes owner only after calling acceptOwnership.
+    address public pendingOwner;
+
+    uint256 public constant MIN_TIMEOUT = 1 days;
+    uint256 public constant MAX_TIMEOUT = 365 days;
 
     // EIP-712 Domain Separator & Typehashes
     bytes32 public immutable DOMAIN_SEPARATOR;
@@ -137,6 +145,11 @@ contract TrustEscrow {
     event IcpSignerUpdated(
         address indexed oldSigner,
         address indexed newSigner
+    );
+
+    event OwnershipTransferStarted(
+        address indexed currentOwner,
+        address indexed pendingOwner
     );
 
     event OwnershipTransferred(
@@ -202,7 +215,9 @@ contract TrustEscrow {
         require(influencer != address(0), "TrustEscrow: invalid influencer address");
         require(influencer != msg.sender, "TrustEscrow: advertiser cannot be influencer");
         require(amount > 0, "TrustEscrow: deposit amount must be > 0");
-        require(timeoutDuration >= 1 days, "TrustEscrow: timeout duration must be >= 1 day");
+        require(timeoutDuration >= MIN_TIMEOUT, "TrustEscrow: timeout duration must be >= 1 day");
+        // Without a ceiling a mistyped timeout overflows the refund deadline and locks the deposit forever.
+        require(timeoutDuration <= MAX_TIMEOUT, "TrustEscrow: timeout duration must be <= 365 days");
         require(escrows[orderId].status == EscrowStatus.None, "TrustEscrow: order already exists");
 
         escrows[orderId] = EscrowDeposit({
@@ -295,12 +310,20 @@ contract TrustEscrow {
     }
 
     /**
-     * @notice Admin ownership management.
+     * @notice Nominates a new owner. Nothing changes until that address calls acceptOwnership,
+     * so a mistyped address cannot lose control of signer rotation.
      */
     function transferOwnership(address _newOwner) external onlyOwner {
         require(_newOwner != address(0), "TrustEscrow: zero address");
-        emit OwnershipTransferred(owner, _newOwner);
-        owner = _newOwner;
+        pendingOwner = _newOwner;
+        emit OwnershipTransferStarted(owner, _newOwner);
+    }
+
+    function acceptOwnership() external {
+        require(msg.sender == pendingOwner, "TrustEscrow: caller is not the pending owner");
+        emit OwnershipTransferred(owner, msg.sender);
+        owner = msg.sender;
+        pendingOwner = address(0);
     }
 
     /**

@@ -135,11 +135,40 @@ describe("TrustEscrow", () => {
       .to.emit(escrow, "EscrowReleased");
   });
 
-  it("allows owner to transfer ownership", async () => {
-    const { deployer, stranger, escrow } = await setup();
+  it("hands over ownership only once the new owner accepts", async () => {
+    const { deployer, stranger, influencer, escrow } = await setup();
     await expect(escrow.connect(deployer).transferOwnership(stranger.address))
+      .to.emit(escrow, "OwnershipTransferStarted").withArgs(deployer.address, stranger.address);
+    expect(await escrow.owner()).to.equal(deployer.address);
+    await expect(escrow.connect(influencer).acceptOwnership()).to.be.revertedWith("TrustEscrow: caller is not the pending owner");
+    await expect(escrow.connect(stranger).acceptOwnership())
       .to.emit(escrow, "OwnershipTransferred").withArgs(deployer.address, stranger.address);
     expect(await escrow.owner()).to.equal(stranger.address);
+    expect(await escrow.pendingOwner()).to.equal(ethers.ZeroAddress);
+  });
+
+  it("only lets the owner rotate the signer or start a handover", async () => {
+    const { stranger, escrow } = await setup();
+    await expect(escrow.connect(stranger).updateIcpSignerThresholdAddress(stranger.address)).to.be.revertedWith("TrustEscrow: caller is not the owner");
+    await expect(escrow.connect(stranger).transferOwnership(stranger.address)).to.be.revertedWith("TrustEscrow: caller is not the owner");
+  });
+
+  it("rejects timeouts long enough to lock a deposit forever", async () => {
+    const { advertiser, influencer, escrow } = await setup();
+    const e = escrow.connect(advertiser);
+    await expect(e.depositFunds(orderId, influencer.address, AMOUNT, 365 * DAY + 1)).to.be.revertedWith("TrustEscrow: timeout duration must be <= 365 days");
+    await expect(e.depositFunds(orderId, influencer.address, AMOUNT, ethers.MaxUint256)).to.be.revertedWith("TrustEscrow: timeout duration must be <= 365 days");
+    await expect(e.depositFunds(orderId, influencer.address, AMOUNT, 365 * DAY)).to.emit(escrow, "EscrowFunded");
+  });
+
+  it("rejects the malleable high-s twin of a valid signature", async () => {
+    const { advertiser, influencer, icp, escrow, sign } = await setup();
+    await escrow.connect(advertiser).depositFunds(orderId, influencer.address, AMOUNT, 7 * DAY);
+    const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+    const sig = ethers.Signature.from(await sign(icp, 1n));
+    const highS = ethers.toBeHex(N - BigInt(sig.s), 32);
+    const twin = ethers.concat([sig.r, highS, sig.v === 27 ? "0x1c" : "0x1b"]);
+    await expect(escrow.releasePayoutWithIcpProof(orderId, 1n, twin)).to.be.revertedWith("ECDSA: invalid signature");
   });
 
   it("rejects zero address during signer rotation and ownership transfer", async () => {

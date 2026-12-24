@@ -13,7 +13,7 @@
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
-    "@types/node": "^20.19.43",
+    "@types/node": "^26.6.12",
     "dotenv": "^18.0.8",
     "hardhat": "^2.29.1",
     "ts-node": "^10.9.2",

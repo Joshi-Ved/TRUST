@@ -5,6 +5,9 @@ node_modules
 
 # Testing
 coverage
+coverage.txt
+lcov.info
+.coverage*
 
 # Next.js build output
 .next/
@@ -41,10 +44,15 @@ AGENTS.md
 aim1*
 aim2*
 aim3*
-*pagerank*
-*cure*
-*canopy*
-*impala*
+# Whole words only: a bare *cure* also ignores every file with "secure" in its name.
+pagerank[._-]*
+*[_-]pagerank.*
+cure[._-]*
+*[_-]cure.*
+canopy[._-]*
+*[_-]canopy.*
+impala[._-]*
+*[_-]impala.*
 frontend/app/bigdata/
 frontend/app/api/bigdata/
 frontend/components/bigdata/

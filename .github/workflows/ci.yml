@@ -1,70 +1,317 @@
-name: TRUST Protocol CI
+name: CI/CD
+
+# lint -> unit tests with coverage -> build -> integration -> image -> staging -> (approval) -> production
+#
+# The deploy jobs run only when the repository variable DEPLOY_ENABLED is "true". Setup is described in CONTRIBUTING.md.
+# Actions are pinned to commits, because a tag can be moved to different code. Dependabot keeps them current.
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  # A new push replaces the checks of a pull request, but never interrupts a run on main that may be deploying.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: 22
+  PYTHON_VERSION: "3.12"
+  NEXT_TELEMETRY_DISABLED: 1
+
+defaults:
+  run:
+    shell: bash # with pipefail, so `npm test | tee` still fails when the tests do
+
 jobs:
-  contracts:
-    name: Smart contracts
+  # --- 1. Lint and types ----------------------------------------------------------------------------------------------
+  lint-js:
+    name: Lint / JavaScript
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            services/analytics/package-lock.json
+      - run: npm ci --prefix frontend
+      - run: npm ci --prefix services/analytics
+      - run: npm run lint --prefix frontend
+      - run: npm run typecheck --prefix frontend
+      - run: npm run typecheck --prefix services/analytics
+      - name: Every exported function is documented, and docs/API.md is current
+        run: npm run docs:api --prefix frontend -- --check
+      - name: Known vulnerabilities in what we ship
+        run: |
+          (cd frontend && npm audit --omit=dev --audit-level=high)
+          (cd services/analytics && npm audit --omit=dev --audit-level=high)
+
+  lint-rust:
+    name: Lint / Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults: { run: { working-directory: icp-canisters } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup component add clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { workspaces: icp-canisters }
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  lint-python:
+    name: Lint / Python
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+      - run: pip install ruff
+      - run: ruff check services/spark
+
+  # --- 2. Unit tests. Each job fails below 80% line coverage -----------------------------------------------------------
+  test-contracts:
+    name: Test / Contracts
+    needs: lint-js
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults: { run: { working-directory: contracts } }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: contracts/package-lock.json }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm, cache-dependency-path: contracts/package-lock.json }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: ~/.cache/hardhat-nodejs, key: "solc-${{ hashFiles('contracts/hardhat.config.ts') }}" }
       - run: npm ci
-      - run: npm test
+      - run: npm test # the optimised bytecode that is deployed; coverage uses an instrumented build
+      - run: npm run coverage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: coverage-contracts, path: contracts/coverage, retention-days: 14 }
 
-  frontend:
-    name: Web app
+  test-app:
+    name: Test / Web app
+    needs: lint-js
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults: { run: { working-directory: frontend } }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
-      - run: npm audit --omit=dev --audit-level=high
-      - run: npm run build
-      - run: npm run typecheck
-      - run: npm test
-      - name: No test keys in the browser bundle
-        run: "! grep -rlE 'ac0974bec39a17e|59c6995e998f97a' .next/static"
+      - run: npm run coverage | tee coverage.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: coverage-app, path: frontend/coverage.txt, retention-days: 14 }
 
-  canister:
-    name: ICP canister
+  test-analytics:
+    name: Test / Analytics
+    needs: lint-js
     runs-on: ubuntu-latest
-    defaults: { run: { working-directory: icp-canisters/src/trust_order_engine } }
-    steps:
-      - uses: actions/checkout@v4
-      - run: cargo test --locked
-
-  analytics:
-    name: Analytics service
-    runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults: { run: { working-directory: services/analytics } }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: services/analytics/package-lock.json }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm, cache-dependency-path: services/analytics/package-lock.json }
       - run: npm ci
-      - run: npm test
+      - run: npm run coverage | tee coverage.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: coverage-analytics, path: services/analytics/coverage.txt, retention-days: 14 }
 
-  spark:
-    name: Spark job
+  test-canister:
+    name: Test / Canister
+    needs: lint-rust
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults: { run: { working-directory: icp-canisters } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup component add llvm-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { workspaces: icp-canisters }
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with: { tool: cargo-llvm-cov }
+      # lib.rs holds the endpoints, which only run inside a canister. Every rule they apply is in the files measured here.
+      - run: cargo llvm-cov --locked --ignore-filename-regex '(lib|types)\.rs$' --fail-under-lines 80 --lcov --output-path lcov.info
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: coverage-canister, path: icp-canisters/lcov.info, retention-days: 14 }
+
+  test-spark:
+    name: Test / Spark (${{ matrix.suite }})
+    needs: lint-python
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { suite: [job, cli] }
     defaults: { run: { working-directory: services/spark } }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: temurin, java-version: 21 }
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12", cache: pip, cache-dependency-path: services/spark/requirements.txt }
-      - run: pip install -r requirements.txt
-      - run: python test_engagement_job.py
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: services/spark/requirements.txt }
+      - run: pip install -r requirements.txt coverage
+      - run: coverage run --data-file=.coverage.${{ matrix.suite }} --include=engagement_job.py test_engagement_${{ matrix.suite }}.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "spark-data-${{ matrix.suite }}", path: "services/spark/.coverage.${{ matrix.suite }}", include-hidden-files: true, retention-days: 1 }
+
+  coverage-spark:
+    name: Test / Spark coverage
+    needs: test-spark
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults: { run: { working-directory: services/spark } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: spark-data-*, path: services/spark, merge-multiple: true }
+      - run: pip install coverage
+      - run: coverage combine && coverage report --fail-under=80 --show-missing
+
+  # --- 3. Build -------------------------------------------------------------------------------------------------------
+  build-app:
+    name: Build / Web app
+    needs: [test-app, test-analytics]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: frontend/.next/cache
+          key: next-${{ hashFiles('frontend/package-lock.json') }}-${{ github.sha }}
+          restore-keys: next-${{ hashFiles('frontend/package-lock.json') }}-
+      - run: npm ci
+      - run: npm run build
+      - name: No test keys in the browser bundle
+        run: |
+          test -d .next/static
+          ! grep -rlE 'ac0974bec39a17e|59c6995e998f97a|5de4111afa1a4b9|7c852118294e51e|8b3a350cf5c34c9|df57089febbacf7' .next/static
+
+  build-contracts:
+    name: Build / Contracts and canister
+    needs: [test-contracts, test-canister]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm, cache-dependency-path: contracts/package-lock.json }
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { workspaces: icp-canisters }
+      - run: npm ci --prefix contracts && npm run compile --prefix contracts
+      - run: cargo build --locked --release --target wasm32-unknown-unknown
+        working-directory: icp-canisters
+      - name: Collect
+        run: |
+          mkdir out
+          cp contracts/artifacts/contracts/TrustEscrow.sol/TrustEscrow.json contracts/artifacts/contracts/MockUSDC.sol/MockUSDC.json out/
+          cp icp-canisters/target/wasm32-unknown-unknown/release/trust_order_engine.wasm icp-canisters/trust_canister.did out/
+          (cd out && sha256sum -- * | tee SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "onchain-${{ github.sha }}", path: out, if-no-files-found: error, retention-days: 90 }
+
+  # --- 4. Integration: the money's whole journey on a real local chain --------------------------------------------------
+  integration:
+    name: Integration / App and contracts
+    needs: [build-app, build-contracts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            contracts/package-lock.json
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: ~/.cache/hardhat-nodejs, key: "solc-${{ hashFiles('contracts/hardhat.config.ts') }}" }
+      - run: npm ci --prefix contracts
+      - run: npm ci --prefix frontend
+      - run: npm run compile --prefix contracts
+      - run: npm run test:integration --prefix frontend
+
+  # --- 5. Image and deployment ------------------------------------------------------------------------------------------
+  image:
+    name: Publish image
+    needs: [integration, coverage-spark]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: read, packages: write }
+    outputs:
+      reference: ${{ steps.name.outputs.repository }}@${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: name
+        run: echo "repository=ghcr.io/${GITHUB_REPOSITORY,,}/app" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: frontend
+          push: true
+          tags: ${{ steps.name.outputs.repository }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  staging:
+    name: Deploy to staging
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: { name: staging, url: "${{ vars.APP_URL }}" }
+    concurrency: { group: deploy-staging }
+    env: { IMAGE: "${{ needs.image.outputs.reference }}" }
+    steps: &deploy
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Deploy, check health, roll back on failure
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          LOGIN: ${{ secrets.DEPLOY_USER }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          install -m 600 /dev/stdin ~/.ssh/deploy <<< "$KEY"
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -o StrictHostKeyChecking=yes "$LOGIN@$HOST" bash -s -- "$IMAGE" < scripts/deploy.sh
+      - name: Check the public address
+        env: { URL: "${{ vars.APP_URL }}" }
+        run: curl --fail --silent --show-error --retry 5 --retry-delay 3 --retry-all-errors "$URL/api/auth/session"
+
+  # Waits for a person: add required reviewers to the "production" environment in the repository settings.
+  production:
+    name: Deploy to production
+    needs: [image, staging]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: { name: production, url: "${{ vars.APP_URL }}" }
+    concurrency: { group: deploy-production }
+    env: { IMAGE: "${{ needs.image.outputs.reference }}" } # the exact bytes that ran on staging
+    steps: *deploy

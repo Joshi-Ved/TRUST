@@ -8,9 +8,10 @@ from pathlib import Path
 
 os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
 
-import engagement_job as job
 import pyarrow.parquet as pq
 from pyspark.sql import SparkSession
+
+import engagement_job as job
 
 spark = (
     SparkSession.builder.master("local[2]")
@@ -42,5 +43,32 @@ assert job.creator_segments(many, 3, 7).select("segment").distinct().count() == 
 job.LAKE = Path(tempfile.mkdtemp())
 assert job.save(posts, "check") == 34 and job.save(posts.limit(2), "check") == 2
 assert pq.read_table(job.LAKE / "shared" / "check").num_rows == 2, "a second run replaces the first"
+
+assert pq.ParquetFile(job.LAKE / "shared" / "check" / "part-0.parquet").metadata.num_rows == 2
+(job.LAKE / "shared" / "check" / "part-9.parquet").write_bytes(b"left over")
+job.save(posts.limit(1), "check")
+assert [f.name for f in (job.LAKE / "shared" / "check").iterdir()] == ["part-0.parquet"], "files of an older run are removed"
+assert not (job.LAKE / "shared" / ".check.new").exists(), "no temporary folder is left for the app to find"
+
+
+
+def made(n: int, handle: str, post_id: str, views: int, likes: int):
+    """n equal posts, a day apart. Built by Spark itself, because starting Python workers is slow on Windows."""
+    return spark.range(n).selectExpr(
+        f"'{handle}' as handle", "'X / Twitter' as platform", f"{post_id} as post_id", "timestamp_seconds(1767225600 + id * 86400) as posted_at",
+        f"{views}L as views", f"{likes}L as likes", "false as simulated",
+    )
+
+
+# A creator whose numbers never vary has no spread to measure against, and must not be flagged or divide by zero.
+scores = job.post_scores(made(8, "@flat", "cast(id as string)", 1_000, 50)).collect()
+assert len(scores) == 8 and all(r.reason is None and r.views_score == 0 for r in scores), "eight equal posts are all normal"
+assert job.post_scores(made(7, "@flat", "cast(id as string)", 1_000, 50)).count() == 0, "seven posts are too few to say what is normal"
+
+drop = posts.where("post_id like 's%'").union(made(1, "@steady", "'sunk'", 5, 0)).cache()
+assert {r.post_id: r.reason for r in job.post_scores(drop).where("reason is not null").collect()} == {"sunk": "views far below normal"}
+
+same = job.synthetic_posts(spark, 500, 7)
+assert same.exceptAll(job.synthetic_posts(spark, 500, 7)).count() == 0, "the same seed gives the same posts"
 spark.stop()
 print("All Spark job tests passed")

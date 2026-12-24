@@ -30,6 +30,7 @@ MAX_OUTPUT_ROWS = 2_000_000
 
 
 def synthetic_posts(spark: SparkSession, rows: int, seed: int) -> DataFrame:
+    """`rows` generated posts, 2% of them `planted` with 12 times their organic views. The same seed gives the same posts."""
     creators = max(20, min(5_000, rows // 200))
     return (
         spark.range(rows)
@@ -51,6 +52,7 @@ def synthetic_posts(spark: SparkSession, rows: int, seed: int) -> DataFrame:
 
 
 def creator_daily(posts: DataFrame) -> DataFrame:
+    """Posts, views, likes, engagement and a 7-day average of views per post, for every creator and day with a post."""
     daily = posts.groupBy("handle", "platform", "simulated", F.to_date("posted_at").alias("day")).agg(
         F.count("*").alias("posts"), F.sum("views").alias("views"), F.sum("likes").alias("likes")
     )
@@ -93,6 +95,7 @@ def post_scores(posts: DataFrame) -> DataFrame:
 
 
 def creator_segments(posts: DataFrame, k: int, seed: int) -> DataFrame | None:
+    """Creators grouped into at most `k` segments, or None with too few creators that have MIN_POSTS posts."""
     features = ["log_reach", "engagement_pct", "variability", "posts_per_week"]
     creators = (
         posts.groupBy("handle", "platform", "simulated")
@@ -118,7 +121,7 @@ def creator_segments(posts: DataFrame, k: int, seed: int) -> DataFrame | None:
 
 
 def save(df: DataFrame, table: str) -> int:
-    """Writes one Parquet file and swaps it in whole, so the app never reads half a table.
+    """Writes one Parquet file and swaps it in whole, so the app never reads half a table. Returns the number of rows.
 
     The results are aggregates, so they fit on the driver. Going through Arrow also avoids the winutils.exe that Spark's
     own file writer needs on Windows.
@@ -130,19 +133,27 @@ def save(df: DataFrame, table: str) -> int:
     shutil.rmtree(fresh, ignore_errors=True)
     fresh.mkdir(parents=True)
     pq.write_table(data, fresh / "part-0.parquet", compression="zstd")
-    shutil.rmtree(target, ignore_errors=True)
-    fresh.rename(target)
+    # One file replaced in place: at every moment the app sees either the old table or the new one, never none.
+    target.mkdir(parents=True, exist_ok=True)
+    os.replace(fresh / "part-0.parquet", target / "part-0.parquet")
+    for stale in target.glob("*.parquet"):
+        if stale.name != "part-0.parquet":
+            stale.unlink()
+    shutil.rmtree(fresh, ignore_errors=True)
     print(f"  {table}: {data.num_rows:,} rows")
     return data.num_rows
 
 
 def main() -> None:
+    """Reads the lake (or generates posts), then writes the three tables."""
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("--synthetic", type=int, metavar="N", help="generate N posts instead of reading the lake")
     args.add_argument("--segments", type=int, default=4)
     args.add_argument("--seed", type=int, default=7)
     args.add_argument("--master", default=os.environ.get("SPARK_MASTER", "local[*]"))
     opts = args.parse_args()
+    if opts.synthetic is not None and opts.synthetic < 1:
+        args.error("--synthetic needs a number above 0")
 
     source = LAKE / "raw" / "posts.parquet"
     if not opts.synthetic and not source.exists():
@@ -184,9 +195,10 @@ def main() -> None:
 
         if opts.synthetic:
             suspicious = F.col("reason").isNotNull() & (F.col("views_score") > 0)
-            hit, flagged, planted = scores.agg(
+            # Sums over no rows are None, which happens when N is too small for any creator to have enough posts.
+            hit, flagged, planted = (n or 0 for n in scores.agg(
                 F.sum((suspicious & F.col("planted")).cast("int")), F.sum(suspicious.cast("int")), F.sum(F.col("planted").cast("int"))
-            ).first()
+            ).first())
             print(f"  planted fake-view posts found: {hit:,} of {planted:,} ({hit / max(planted, 1):.0%} recall, {hit / max(flagged, 1):.0%} precision)")
         print(f"Done in {time.time() - started:.0f}s")
     finally:

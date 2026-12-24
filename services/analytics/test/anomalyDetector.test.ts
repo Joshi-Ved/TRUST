@@ -1,71 +1,59 @@
-import assert from "assert";
-import { calculateCommentEntropy, analyzeInfluencerMetrics } from "../src/anomalyDetector";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { analyzeInfluencerMetrics, calculateCommentEntropy, RawEngagementData } from "../src/anomalyDetector";
 
-function runTests() {
-  console.log("Running Analytics Service Unit Tests...\n");
+type Post = RawEngagementData["posts"][number];
+const post = (over: Partial<Post> = {}): Post => ({ views: 45_000, likes: 1_800, reposts: 250, comments: [], ...over });
+const score = (posts: Post[], followers = 100_000) => analyzeInfluencerMetrics("@c", { followers, posts });
+const said = (...texts: string[]) => texts.map((text) => ({ text }));
 
-  // 1. Comment Entropy Tests
-  console.log("Test 1: Shannon Entropy calculation for diverse comments");
-  const diverseComments = [
+test("varied comments have high entropy and copied ones have low entropy", () => {
+  const varied = calculateCommentEntropy([
     "This is a great protocol architecture",
     "Escrow contracts on EVM with ICP state machines make total sense",
     "How does the threshold signature verification compare to oracles?",
-    "Very informative writeup on creator sponsorship settlements",
-  ];
-  const highEntropy = calculateCommentEntropy(diverseComments);
-  assert(highEntropy > 3.0, `Expected entropy > 3.0, got ${highEntropy}`);
-  console.log(`  Passed: diverse comments entropy = ${highEntropy}`);
+  ]);
+  assert.ok(varied > 3, `${varied}`);
+  assert.ok(calculateCommentEntropy(["dm for promo", "dm for promo", "dm for promo"]) < 2);
+});
 
-  console.log("\nTest 2: Repetitive bot comments have low vocabulary entropy");
-  const botComments = [
-    "dm for promo",
-    "dm for promo",
-    "dm for promo",
-    "dm for promo",
-  ];
-  const lowEntropy = calculateCommentEntropy(botComments);
-  assert(lowEntropy < 2.0, `Expected low entropy < 2.0, got ${lowEntropy}`);
-  console.log(`  Passed: bot comments entropy = ${lowEntropy}`);
+test("entropy of nothing, of short words and of one repeated word is zero", () => {
+  assert.equal(calculateCommentEntropy([]), 0);
+  assert.equal(calculateCommentEntropy(["a b !!", ""]), 0);
+  assert.equal(calculateCommentEntropy(["wow wow", "WOW!"]), 0);
+  assert.equal(calculateCommentEntropy(["alpha beta"]), 1);
+});
 
-  // 2. Metrics analysis tests
-  console.log("\nTest 3: Legitimate organic influencer produces high authenticity score");
-  const organicMetrics = analyzeInfluencerMetrics("@organic_creator", {
-    followers: 100000,
-    posts: [
-      {
-        views: 45000,
-        likes: 1800, // 4% like ratio
-        reposts: 250,
-        comments: [
-          { text: "Awesome project breakdown" },
-          { text: "Can't wait to test this on Sepolia" },
-        ],
-      },
-    ],
-  });
-  assert(organicMetrics.authenticityScore >= 80, `Expected authenticity >= 80, got ${organicMetrics.authenticityScore}`);
-  assert(organicMetrics.botRiskPercent <= 25, `Expected low bot risk <= 25, got ${organicMetrics.botRiskPercent}`);
-  console.log(`  Passed: organic score = ${organicMetrics.authenticityScore}, bot risk = ${organicMetrics.botRiskPercent}%`);
+test("an ordinary creator scores high with low bot risk", () => {
+  const m = score([post({ comments: said("Awesome project breakdown", "Waiting to test this on Sepolia") })]);
+  assert.ok(m.authenticityScore >= 80 && m.botRiskPercent <= 25, JSON.stringify(m));
+});
 
-  console.log("\nTest 4: Spam/bot ring influencer triggers penalties and high bot risk");
-  const botMetrics = analyzeInfluencerMetrics("@spammer_hub", {
-    followers: 100000,
-    posts: [
-      {
-        views: 2000,
-        likes: 1900, // 95% like ratio
-        reposts: 2500,
-        comments: [
-          { text: "telegram group link in bio", isSuspectedBot: true },
-          { text: "crypto promo dm", isSuspectedBot: true },
-        ],
-      },
-    ],
-  });
-  assert(botMetrics.botRiskPercent > 30, `Expected elevated bot risk, got ${botMetrics.botRiskPercent}%`);
-  console.log(`  Passed: spammer bot risk = ${botMetrics.botRiskPercent}%, authenticity = ${botMetrics.authenticityScore}`);
+test("spam comments and impossible engagement score low with high bot risk", () => {
+  const m = score([post({ views: 2_000, likes: 1_900, reposts: 2_500, comments: [{ text: "telegram group link in bio", isSuspectedBot: true }, { text: "crypto promo dm" }] })]);
+  assert.equal(m.suspiciousCommentRatio, 1);
+  assert.ok(m.botRiskPercent > 30 && m.authenticityScore < 40, JSON.stringify(m));
+});
 
-  console.log("\nAll Analytics Service tests passed successfully!");
-}
+test("a creator without readable comments is not punished for it", () => {
+  const m = score([post({ replies: 40 })]);
+  assert.deepEqual([m.commentEntropy, m.suspiciousCommentRatio, m.authenticityScore], [3, 0, 95]);
+});
 
-runTests();
+test("engagement counts replies when comment texts are missing, and followers when views are", () => {
+  assert.equal(score([post({ views: 1_000, likes: 10, reposts: 0, replies: 10 })]).averageEngagementRate, 2);
+  assert.equal(score([post({ views: 0, likes: 10, reposts: 0 })], 1_000).averageEngagementRate, 1);
+  assert.equal(score([post({ views: 0, likes: 1, reposts: 0 })], 0).averageEngagementRate, 100, "no division by zero");
+});
+
+test("steady reach is more consistent than one lucky post, and scores stay inside their ranges", () => {
+  const steady = score([post(), post(), post()]);
+  const spiky = score([post({ views: 100 }), post({ views: 100 }), post({ views: 5_000_000 })]);
+  assert.equal(steady.reachConsistencyScore, 100);
+  assert.ok(spiky.reachConsistencyScore < steady.reachConsistencyScore);
+  for (const m of [steady, spiky]) assert.ok(m.authenticityScore >= 10 && m.authenticityScore <= 99 && m.botRiskPercent >= 1 && m.botRiskPercent <= 90 && m.reachConsistencyScore >= 20);
+});
+
+test("a creator without posts gets the neutral default", () => {
+  assert.deepEqual([score([]).averageEngagementRate, score([]).authenticityScore], [0, 70]);
+});

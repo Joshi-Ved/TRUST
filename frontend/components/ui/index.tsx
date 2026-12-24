@@ -27,6 +27,7 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   busy?: boolean;
 }
 
+/** A button. `busy` shows a spinner and blocks clicks. */
 export function Button({ look = "quiet", small, busy, disabled, className, children, type = "button", ...rest }: ButtonProps) {
   return (
     <button type={type} disabled={disabled || busy} aria-busy={busy || undefined} className={cn(button(look, small), className)} {...rest}>
@@ -36,6 +37,7 @@ export function Button({ look = "quiet", small, busy, disabled, className, child
   );
 }
 
+/** A link that looks like a button. */
 export function ButtonLink({ href, look = "quiet", small, className, children }: { href: string; look?: Look; small?: boolean; className?: string; children: ReactNode }) {
   return (
     <Link href={href} className={cn(button(look, small), className)}>
@@ -63,6 +65,7 @@ export function Field({ label, hint, error, children }: { label: string; hint?: 
   );
 }
 
+/** A white box with a border. */
 export function Panel({ className, children, ...rest }: { className?: string; children: ReactNode } & React.HTMLAttributes<HTMLElement>) {
   return (
     <section className={cn("rounded-lg border border-line bg-panel", className)} {...rest}>
@@ -71,6 +74,7 @@ export function Panel({ className, children, ...rest }: { className?: string; ch
   );
 }
 
+/** A number with its label. */
 export function Stat({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
   return (
     <div className="min-w-0">
@@ -91,6 +95,7 @@ const TONES = {
 };
 export type Tone = keyof typeof TONES;
 
+/** A message in a box. "bad" is announced to screen readers at once, the others politely. */
 export function Notice({ tone = "info", children, onClose, className }: { tone?: Tone; children: ReactNode; onClose?: () => void; className?: string }) {
   const { cls, Icon } = TONES[tone];
   return (
@@ -106,6 +111,7 @@ export function Notice({ tone = "info", children, onClose, className }: { tone?:
   );
 }
 
+/** A spinner with a label. */
 export function Loading({ label = "Loading" }: { label?: string }) {
   return (
     <div role="status" className="flex items-center gap-2 py-8 text-ink-soft">
@@ -149,6 +155,7 @@ export function Dialog({ open, onClose, title, wide, children }: { open: boolean
   );
 }
 
+/** Page title, introduction and an optional action. */
 export function PageHeader({ title, children, aside }: { title: string; children?: ReactNode; aside?: ReactNode }) {
   return (
     <header className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5">

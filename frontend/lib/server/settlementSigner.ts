@@ -25,11 +25,15 @@ const DEV_NONCE = 1; // one release per order; the contract also refuses a secon
 export interface ReleaseRequest {
   order: Order;
   orderIdBytes32: string;
+  /** The contract that holds the deposit, and the signer it stored with it. */
+  escrow: string;
+  signer: string;
   amount: bigint;
   proofUrl: string;
   platform: string;
 }
 
+/** Signs the payout for an order that has been proven, with the canister or, on the local chain, the development key. */
 export async function issueSettlement(req: ReleaseRequest): Promise<Settlement> {
   const forced = process.env.SETTLEMENT_SIGNER;
   const production = process.env.NODE_ENV === "production";
@@ -39,25 +43,25 @@ export async function issueSettlement(req: ReleaseRequest): Promise<Settlement> 
     throw new Error("Settlement signer unavailable: configure ICP_CANISTER_ID and ICP_OPERATOR_SEED_HEX (the dev signer only works on the local chain).");
   }
   if (useCanister) {
-    const res = await settleViaCanister(req.order, req.amount, req.proofUrl, req.platform);
-    if (res.signerAddress.toLowerCase() !== CHAIN.icpSigner.toLowerCase()) {
+    const res = await settleViaCanister(req.order, req.escrow, req.amount, req.proofUrl, req.platform);
+    if (res.signerAddress.toLowerCase() !== req.signer.toLowerCase()) {
       throw new Error(
-        `The canister signs as ${res.signerAddress} but TrustEscrow trusts ${CHAIN.icpSigner}. Redeploy the escrow with ICP_SIGNER_ADDRESS=${res.signerAddress} or rotate the signer.`
+        `The canister signs as ${res.signerAddress} but this deposit trusts ${req.signer}. New deposits work once the escrow's signer is changed; this one can only be settled by a dispute.`
       );
     }
     return { signature: res.signature, nonce: res.nonce, signedBy: "icp-canister" };
   }
-  const signature = await signWithDevWallet(req.orderIdBytes32, req.order.influencerAddress, req.amount, DEV_NONCE);
+  const signature = await signWithDevWallet(req, DEV_NONCE);
   return { signature, nonce: DEV_NONCE, signedBy: "dev-wallet" };
 }
 
-async function signWithDevWallet(orderIdBytes32: string, influencer: string, amount: bigint, nonce: number): Promise<string> {
+async function signWithDevWallet({ order, orderIdBytes32, escrow, signer, amount }: ReleaseRequest, nonce: number): Promise<string> {
   const wallet = new Wallet(DEV_ICP_SIGNER_KEY);
-  if (wallet.address.toLowerCase() !== CHAIN.icpSigner.toLowerCase()) {
+  if (wallet.address.toLowerCase() !== signer.toLowerCase()) {
     throw new Error("Dev signer does not match the signer set on the deployed contract");
   }
   return wallet.signTypedData(
-    { name: "TRUST_ESCROW", version: "1.0.0", chainId: CHAIN.chainId, verifyingContract: CHAIN.escrow },
+    { name: "TRUST_ESCROW", version: "1.0.0", chainId: CHAIN.chainId, verifyingContract: escrow },
     {
       ReleasePayout: [
         { name: "orderId", type: "bytes32" },
@@ -66,6 +70,6 @@ async function signWithDevWallet(orderIdBytes32: string, influencer: string, amo
         { name: "nonce", type: "uint256" },
       ],
     },
-    { orderId: orderIdBytes32, influencer, amount, nonce: BigInt(nonce) }
+    { orderId: orderIdBytes32, influencer: order.influencerAddress, amount, nonce: BigInt(nonce) }
   );
 }

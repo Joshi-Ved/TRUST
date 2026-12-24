@@ -6,9 +6,9 @@ export const DEMO_SOURCE = "Simulated post (local demo creator)";
 
 /**
  * Posts for the local demo creators, who have no real account to scan. Same creator, same posts: numbers come from a
- * hash. With `after`, the newest post falls just after that time so a demo order can be verified.
+ * hash. With `after`, the newest post falls just after that time and names `product`, so a demo order can be verified.
  */
-export function demoPosts(inf: InfluencerProfile, hashtag: string, after?: number, now = Date.now()): Snapshot[] {
+export function demoPosts(inf: InfluencerProfile, hashtag: string, after?: number, product = "", now = Date.now()): Snapshot[] {
   const handle = inf.handle.replace(/^@/, "");
   return Array.from({ length: 20 }, (_, i) => {
     const seed = parseInt(keccakId(`${handle}:${i}`).slice(2, 10), 16) / 0xffffffff;
@@ -23,7 +23,7 @@ export function demoPosts(inf: InfluencerProfile, hashtag: string, after?: numbe
       postId: id,
       author: handle,
       authorFollowers: inf.followers,
-      text: i === 0 ? `Sponsored: a look at how escrow protects creator deals. #${hashtag} #ad` : `Demo post ${20 - i} from ${inf.handle}`,
+      text: i === 0 ? `Sponsored: ${product ? `trying out ${product}` : "a look at how escrow protects creator deals"}. #${hashtag} #ad` : `Demo post ${20 - i} from ${inf.handle}`,
       postedAt: i === 0 && after ? Math.max(after, Math.min(now, after + 60_000)) : now - i * 2 * 86_400_000,
       views,
       likes,

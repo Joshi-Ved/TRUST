@@ -22,6 +22,7 @@ export const idlFactory = ({ IDL }) => {
     status: OrderStatus,
     created_at: IDL.Nat64,
     nonce: IDL.Nat64,
+    escrow_address: IDL.Opt(IDL.Text),
   });
 
   const CreateOrderArgs = IDL.Record({
@@ -30,6 +31,7 @@ export const idlFactory = ({ IDL }) => {
     advertiser_address: IDL.Text,
     influencer_address: IDL.Text,
     amount_usdc_raw: IDL.Nat64,
+    escrow_address: IDL.Opt(IDL.Text),
   });
 
   const SubmitProofArgs = IDL.Record({

@@ -1,3 +1,4 @@
+import { namesProduct } from "@/lib/audit/analyze";
 import type { CampaignBrief } from "@/lib/icp-agent";
 import { withDisclosure } from "./disclosure";
 import type { Niche } from "./niches";
@@ -45,6 +46,7 @@ export function briefPoints(brief: CampaignBrief): string[] {
     .filter((p) => p.length > 2);
 }
 
+/** Hashtags every script must carry: the campaign's own and #ad. */
 export const requiredTags = (hashtag: string) => [`#${hashtag}`, DISCLOSURE_TAG];
 
 /** Makes sure a script carries what the campaign requires, whatever wrote it. */
@@ -55,6 +57,8 @@ export function enforceRequirements(v: DraftVariation, brief: CampaignBrief, has
   if (v.hook && body.startsWith(v.hook.trim())) body = body.slice(v.hook.trim().length).trim();
   const tagSet = new Set(hashtags.map((t) => t.toLowerCase()));
   body = body.replace(/(?:\s+#\w+)+\s*$/, (run) => (run.trim().split(/\s+/).every((t) => tagSet.has(t.toLowerCase())) ? "" : run));
+  // A post that does not name the product is not paid.
+  if (!namesProduct(`${v.hook}\n${body}`, brief.productName)) body += `\n${brief.productName.trim()}`;
   if (brief.link && !`${v.hook}\n${body}`.includes(brief.link)) body += `\n${brief.link}`;
   const mention = brief.mention && `@${brief.mention.replace(/^@/, "")}`;
   if (mention && !`${v.hook}\n${body}`.toLowerCase().includes(mention.toLowerCase())) body += `\n${mention}`;

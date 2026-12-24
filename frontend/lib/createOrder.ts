@@ -28,9 +28,12 @@ const read = (): Pending[] => {
   }
 };
 const write = (list: Pending[]) => localStorage.setItem(KEY, JSON.stringify(list));
+/** Keeps an order's terms in this browser until the server has them. */
 export const rememberTerms = (owner: string, t: Terms) => write([...read(), { ...t, owner: owner.toLowerCase(), savedAt: Date.now() }]);
+/** Drops the kept terms of one order. */
 export const forgetTerms = (orderId: string) => write(read().filter((p) => p.orderId !== orderId));
 
+/** Saves the terms of a funded order on the server. Null if the server already had them. */
 export async function recordOrder({ orderId, targetViews, brief }: Terms): Promise<Order | null> {
   try {
     const order = await api<Order>("/api/orders", { method: "POST", body: { orderId, targetViews, brief } });
@@ -51,9 +54,11 @@ export async function recoverOrders(owner: string): Promise<number> {
   for (const p of read().filter((x) => x.owner === owner.toLowerCase())) {
     try {
       if (await recordOrder(p)) recovered++;
-    } catch {
-      // No deposit yet: it may still be confirming, or the person rejected it in their wallet.
-      if (Date.now() - p.savedAt > GIVE_UP_MS) forgetTerms(p.orderId);
+    } catch (e) {
+      // No deposit yet: it may still be confirming, or the person rejected it in their wallet. Give up only when the
+      // server has looked and found none. After any other failure the money may be locked, and these terms are the only
+      // record of the order.
+      if (e instanceof ApiError && e.status === 409 && Date.now() - p.savedAt > GIVE_UP_MS) forgetTerms(p.orderId);
     }
   }
   return recovered;

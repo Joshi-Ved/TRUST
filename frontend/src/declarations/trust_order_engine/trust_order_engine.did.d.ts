@@ -25,6 +25,7 @@ export interface Order {
   status: OrderStatus;
   created_at: bigint;
   nonce: bigint;
+  escrow_address: [] | [string];
 }
 
 export interface CreateOrderArgs {
@@ -33,6 +34,7 @@ export interface CreateOrderArgs {
   advertiser_address: string;
   influencer_address: string;
   amount_usdc_raw: bigint;
+  escrow_address: [] | [string];
 }
 
 export interface SubmitProofArgs {

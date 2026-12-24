@@ -1,5 +1,5 @@
 import { normHandle } from "@/lib/creatorRegistration";
-import { getTextWithRetry } from "./fetchers";
+import { getTextWithRetry, parseUpstream } from "./fetchers";
 import type { Snapshot } from "./types";
 
 /** Platforms whose public profiles expose a post list with view counts, so reach can be verified. */
@@ -22,7 +22,7 @@ const num = (v: unknown): number | null => (typeof v === "number" && isFinite(v)
 // ---------------------------------------------------------------------------------------------
 async function xProfile(handle: string): Promise<ProfileInfo> {
   if (!/^\w{1,15}$/.test(handle)) throw new Error("X handles are 1-15 letters, digits or underscores");
-  const u = JSON.parse(await getTextWithRetry(`https://api.fxtwitter.com/${handle}`))?.user;
+  const u = parseUpstream(await getTextWithRetry(`https://api.fxtwitter.com/${handle}`), "api.fxtwitter.com")?.user;
   if (!u?.screen_name) throw new Error(`No public X profile found for @${handle}`);
   return {
     platform: "x",
@@ -39,8 +39,9 @@ async function xPosts(handle: string, pages: number): Promise<Snapshot[]> {
   const out: Snapshot[] = [];
   let cursor = "";
   for (let page = 0; page < pages; page++) {
-    const body = JSON.parse(
-      await getTextWithRetry(`https://api.fxtwitter.com/2/profile/${handle}/statuses${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`)
+    const body = parseUpstream(
+      await getTextWithRetry(`https://api.fxtwitter.com/2/profile/${handle}/statuses${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
+      "api.fxtwitter.com"
     );
     for (const t of body?.results ?? []) {
       // The timeline includes reposts of other accounts; only the creator's own posts count.
@@ -114,6 +115,7 @@ async function youtubePosts(profile: ProfileInfo): Promise<Snapshot[]> {
     .filter((s) => s.postId);
 }
 
+/** Reads a public profile. Accepts a handle or a profile link; throws with a message for the user. */
 export async function fetchProfile(platform: ScanPlatform, rawHandle: string): Promise<ProfileInfo> {
   const handle = normHandle(rawHandle);
   if (!handle) throw new Error("Enter the creator's handle");

@@ -6,8 +6,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "lint": "eslint . --max-warnings 0",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test \"tests/*.test.ts\" \"lib/audit/*.test.ts\"",
+    "test": "node --import tsx --test \"tests/*.test.{ts,tsx}\" \"lib/**/*.test.ts\"",
+    "test:integration": "node --import tsx --test \"tests/integration/*.test.ts\"",
+    "coverage": "node --import tsx --test --experimental-test-coverage --test-coverage-include=\"lib/**\" --test-coverage-include=\"app/api/**\" --test-coverage-include=proxy.ts --test-coverage-exclude=\"**/*.test.*\" --test-coverage-lines=80 --test-coverage-functions=80 --test-coverage-branches=80 \"tests/*.test.{ts,tsx}\" \"lib/**/*.test.ts\"",
+    "docs:api": "node --import tsx scripts/api-docs.ts",
     "lake:export": "node --import tsx scripts/lake-export.ts"
   },
   "overrides": {
@@ -35,6 +39,8 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.19",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.5.3",
     "postcss": "^8.5.2",
     "tailwindcss": "^3.4.4",
     "tsx": "^4.23.16",

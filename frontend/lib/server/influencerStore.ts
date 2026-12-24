@@ -3,12 +3,14 @@ import { anomalyFlags } from "@/lib/audit/analyze";
 import type { ProfileInfo, ScanPlatform } from "@/lib/audit/profile";
 import type { Snapshot } from "@/lib/audit/types";
 import { isLocalDemo } from "./evm";
+import { HttpError, sameAddress } from "./http";
 import { readJson, updateJson } from "./jsonStore";
 
 const FILE = "influencers.json";
 
 export const PLATFORM_LABEL: Record<ScanPlatform, string> = { x: "X / Twitter", youtube: "YouTube" };
 
+/** The scanner for a platform label, or null if the platform does not publish view counts. */
 export const scanPlatformOf = (label: string): ScanPlatform | null =>
   label === PLATFORM_LABEL.x ? "x" : label === PLATFORM_LABEL.youtube ? "youtube" : null;
 
@@ -22,9 +24,16 @@ export async function readInfluencers(): Promise<InfluencerProfile[]> {
   return [...registered, ...DEMO_INFLUENCERS.filter((s) => !registered.some((r) => sameHandle(r, s)))];
 }
 
+/** Adds a creator, or replaces the entry for the same account. */
 export const upsertInfluencer = (inf: InfluencerProfile) =>
-  updateJson<InfluencerProfile[]>(FILE, [], (all) => [inf, ...all.filter((r) => !sameHandle(r, inf))]);
+  updateJson<InfluencerProfile[]>(FILE, [], (all) => {
+    // Checked inside the write lock: payouts find the creator by wallet, so two creators must never share one.
+    const other = all.find((r) => sameAddress(r.evmAddress, inf.evmAddress) && !sameHandle(r, inf));
+    if (other) throw new HttpError(409, `This wallet already belongs to ${other.handle} (${other.platform}).`);
+    return [inf, ...all.filter((r) => !sameHandle(r, inf))];
+  });
 
+/** Takes a creator out of the directory. */
 export const removeInfluencer = (platform: string, handle: string) =>
   updateJson<InfluencerProfile[]>(FILE, [], (all) =>
     all.filter((r) => !(r.platform === platform && r.handle.toLowerCase() === handle.toLowerCase()))

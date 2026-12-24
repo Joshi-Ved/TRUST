@@ -5,8 +5,10 @@ import { readJson, updateJson } from "./jsonStore";
 
 const FILE = "orders.json";
 
+/** Every order of every wallet. Filter with `roleOf` or use `orderFor` before showing any. */
 export const readOrders = () => readJson<Order[]>(FILE, []);
 
+/** Changes the list of orders under the store's write lock. */
 export const updateOrders = (update: (all: Order[]) => Order[]) => updateJson<Order[]>(FILE, [], update);
 
 /** Changes one order under the store's write lock and returns the result. `patch` may throw to cancel. */

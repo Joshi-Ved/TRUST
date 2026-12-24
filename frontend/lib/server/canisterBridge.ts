@@ -21,6 +21,7 @@ export interface CanisterConfig {
   seedHex: string;
 }
 
+/** Canister settings from the environment, or null if the canister is not set up. */
 export function canisterConfig(): CanisterConfig | null {
   const canisterId = process.env.ICP_CANISTER_ID;
   const seedHex = process.env.ICP_OPERATOR_SEED_HEX;
@@ -28,6 +29,7 @@ export function canisterConfig(): CanisterConfig | null {
   return { canisterId, seedHex, host: process.env.ICP_HOST || "https://icp0.io" };
 }
 
+/** Whether payouts can be signed by the canister. */
 export const canisterEnabled = () => canisterConfig() !== null;
 
 let cached: { key: string; client: Promise<{ actor: _SERVICE; principal: string }> } | null = null;
@@ -69,15 +71,16 @@ const statusKey = (s: object): string => Object.keys(s)[0];
 export interface CanisterSettlement {
   signature: string;
   nonce: number;
-  /** Ethereum address of the canister's t-ECDSA key; must equal the signer set on TrustEscrow. */
+  /** Ethereum address of the canister's t-ECDSA key; must equal the signer stored with the deposit. */
   signerAddress: string;
 }
 
 /**
  * Brings the canister's copy of the order to ProofSubmitted, then has it sign the release.
- * `amount` and `proofUrl` come from the chain read and the audited post, not from the browser.
+ * `amount` and `proofUrl` come from the chain read and the audited post, not from the browser. `escrow` is the contract the
+ * order was made with.
  */
-export async function settleViaCanister(order: Order, amount: bigint, proofUrl: string, platform: string): Promise<CanisterSettlement> {
+export async function settleViaCanister(order: Order, escrow: string, amount: bigint, proofUrl: string, platform: string): Promise<CanisterSettlement> {
   const { actor } = await client();
   const id = order.orderId;
 
@@ -90,6 +93,7 @@ export async function settleViaCanister(order: Order, amount: bigint, proofUrl: 
         advertiser_address: order.advertiserAddress,
         influencer_address: order.influencerAddress,
         amount_usdc_raw: amount,
+        escrow_address: [escrow],
       }),
       "initiate_order"
     );
@@ -104,7 +108,7 @@ export async function settleViaCanister(order: Order, amount: bigint, proofUrl: 
     throw new Error(`Canister already holds this order as ${statusKey(remote.status)}; it cannot be released.`);
   }
 
-  const res = unwrap(await actor.approve_and_release(id, order.advertiserAddress, BigInt(CHAIN.chainId), CHAIN.escrow), "approve_and_release");
+  const res = unwrap(await actor.approve_and_release(id, order.advertiserAddress, BigInt(CHAIN.chainId), escrow), "approve_and_release");
   const signerAddress = unwrap(await actor.get_evm_signer_address(), "get_evm_signer_address");
   return { signature: res.signature_hex, nonce: Number(res.nonce), signerAddress };
 }
@@ -141,6 +145,7 @@ export async function readCanisterCreators(): Promise<InfluencerProfile[]> {
   }));
 }
 
+/** Whether the canister answers, and whether the contract trusts its key. Never throws. */
 export async function canisterStatus() {
   const cfg = canisterConfig();
   if (!cfg) return { configured: false as const };

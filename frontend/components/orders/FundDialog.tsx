@@ -6,10 +6,10 @@ import { CreatorInsights } from "@/components/creators/CreatorInsights";
 import { Button, Dialog, Field, Notice } from "@/components/ui";
 import { useWallet } from "@/components/web3/WalletProvider";
 import { api } from "@/lib/api";
-import { approveUsdc, depositToEscrow, errMessage, ONE_DAY, toRawUsdc } from "@/lib/chain";
+import { approveUsdc, ARBITRATION_DAYS, CHAIN, CLAIM_GRACE_DAYS, depositToEscrow, errMessage, ONE_DAY, toRawUsdc } from "@/lib/chain";
 import { forgetTerms, newOrderId, recordOrder, rememberTerms } from "@/lib/createOrder";
 import type { InfluencerProfile } from "@/lib/icp-agent";
-import { formatUsdc } from "@/lib/utils";
+import { formatUsdc, shortAddress } from "@/lib/utils";
 
 const EMPTY = { productName: "", keyMessage: "", link: "", mention: "" };
 type Stage = "form" | "approving" | "depositing" | "saving";
@@ -19,6 +19,7 @@ const WORKING: Record<Exclude<Stage, "form">, string> = {
   saving: "Saving the brief",
 };
 
+/** Books a creator: terms and brief, then approval, deposit and saving the order. */
 export function FundDialog({ creator, onClose, onFunded }: { creator: InfluencerProfile | null; onClose: () => void; onFunded: (message: string) => void }) {
   const { address, getSigner, usdcBalance, refreshBalance, openSignIn } = useWallet();
   const [amount, setAmount] = useState("");
@@ -126,7 +127,7 @@ export function FundDialog({ creator, onClose, onFunded }: { creator: Influencer
             )}
           </Field>
         </fieldset>
-        <p className="!mt-3 text-sm text-ink-soft">The money stays in the contract until the post reaches the target. If it has not after {days} days, you can take it back.</p>
+        <p className="!mt-3 text-sm text-ink-soft">The money stays in the contract until the post reaches the target. If it has not after {days} days, the creator has {CLAIM_GRACE_DAYS} more to collect or object, then you can take it back. In a dispute, the arbiter <span className="font-mono text-xs">{shortAddress(CHAIN.arbiter)}</span> decides within {ARBITRATION_DAYS} days.</p>
 
         <fieldset disabled={working} className="space-y-4 border-t border-line pt-6">
           <legend className="sr-only">Brief</legend>
@@ -139,7 +140,7 @@ export function FundDialog({ creator, onClose, onFunded }: { creator: Influencer
           </Button>
           {aiError && <Notice tone="warn">{aiError}</Notice>}
           {missing.length > 0 && <Notice>Worth adding: {missing.join(" ")}</Notice>}
-          <Field label="Product">{(p) => <input {...p} className="control" maxLength={120} value={brief.productName} onChange={set("productName")} />}</Field>
+          <Field label="Product" hint="The post has to contain this name to be paid, so keep it short and exact.">{(p) => <input {...p} className="control" maxLength={120} value={brief.productName} onChange={set("productName")} />}</Field>
           <Field label="Points the post must make" hint="One per line.">{(p) => <textarea {...p} rows={4} maxLength={2000} className="control" value={brief.keyMessage} onChange={set("keyMessage")} />}</Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Link (optional)">{(p) => <input {...p} type="url" className="control" placeholder="https://" value={brief.link} onChange={set("link")} />}</Field>

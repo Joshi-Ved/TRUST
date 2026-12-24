@@ -16,6 +16,7 @@ const TOTAL_MS = 45_000;
 const MAX_TOKENS = 4096;
 const BUSY = new Set([429, 500, 503]);
 
+/** Whether any language model is set up. */
 export const llmConfigured = () => !!(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.OPENAI_BASE_URL);
 
 interface Provider {

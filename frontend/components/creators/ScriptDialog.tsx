@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 const TONES = [["natural", "My own voice"], ["energetic", "Energetic"], ["technical", "Technical"], ["story", "Story"], ["minimal", "Minimal"]];
 const EDITS = [["hook", "Stronger opening"], ["shorten", "Shorter"], ["simplify", "Simpler"], ["technical", "More precise"]];
 
+/** Writes and edits scripts for an order, with the disclosure check always in view. */
 export function ScriptDialog({ order, onClose }: { order: Order; onClose: () => void }) {
   const [tone, setTone] = useState("natural");
   const [request, setRequest] = useState("");

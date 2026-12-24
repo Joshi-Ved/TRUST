@@ -28,7 +28,11 @@ export default function AdvertiserPage() {
   const [sort, setSort] = useState("Typical views");
 
   useEffect(() => {
-    if (address) recoverOrders(address).then((n) => n && (setMessage("An order from an interrupted deposit has been recovered."), reload()));
+    if (address) recoverOrders(address).then((n) => {
+      if (!n) return;
+      setMessage("An order from an interrupted deposit has been recovered.");
+      reload();
+    });
   }, [address, reload]);
 
   const mine = orders.filter((o) => address && roleOf(o, address) === "advertiser");

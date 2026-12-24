@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { buildReport } from "@/lib/audit/analyze";
 import { crawl, parseTarget } from "@/lib/audit/fetchers";
-import { reportsFor, saveReport, snapshotsFor } from "@/lib/audit/store";
+import { reportsFor, saveReport, snapshotHistory } from "@/lib/audit/store";
 import type { AuditRequest } from "@/lib/audit/types";
 import { HttpError, rateLimit, readBody, requireSession, route, sameAddress, text } from "@/lib/server/http";
 import { readInfluencers } from "@/lib/server/influencerStore";
@@ -15,7 +15,7 @@ const positive = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? 
 
 /**
  * POST: reads a public post now and reports what the platform shows. Anyone may audit a post. With an orderId the
- * caller must be a party, and what the post is checked against comes from the order, not from the request.
+ * caller must be a party or its arbiter, and what the post is checked against comes from the order, not from the request.
  */
 export const POST = route(async (req) => {
   const me = await sessionAddress();
@@ -43,15 +43,16 @@ export const POST = route(async (req) => {
   if (body.orderId) {
     const { order } = await orderFor(body.orderId, await requireSession());
     const creator = (await readInfluencers()).find((i) => sameAddress(i.evmAddress, order.influencerAddress));
-    request = { url, orderId: order.orderId, expectedHandle: creator?.handle, orderCreatedAt: order.createdAt, targetViews: order.campaign?.targetViews };
+    request = { url, orderId: order.orderId, expectedHandle: creator?.handle, orderCreatedAt: order.createdAt, targetViews: order.campaign?.targetViews, requirements: { productName: order.campaign?.brief?.productName } };
   }
 
-  const history = await snapshotsFor(url);
+  const historyOf = await snapshotHistory();
   let report;
   try {
-    report = buildReport(request, await crawl(url), history);
+    const snapshot = await crawl(url);
+    report = buildReport(request, snapshot, historyOf(snapshot));
   } catch (e: any) {
-    report = buildReport(request, null, history, e?.message || "The post could not be read");
+    report = buildReport(request, null, [], e?.message || "The post could not be read");
   }
   await saveReport(report);
   return NextResponse.json(report);
@@ -59,7 +60,7 @@ export const POST = route(async (req) => {
 
 const list = (v: unknown) => (Array.isArray(v) ? v.map((x) => text(x, 200)).filter(Boolean).slice(0, 10) : []);
 
-/** GET ?orderId=: earlier reports for an order the caller is a party to. */
+/** GET ?orderId=: earlier reports for an order the caller is a party to, or the arbiter of. */
 export const GET = route(async (req) => {
   const me = await requireSession();
   const { order } = await orderFor(new URL(req.url).searchParams.get("orderId"), me);

@@ -48,6 +48,7 @@ function writingOf(p: Snapshot): string {
   return t.replace(URL_RE, "").trim();
 }
 
+/** Measures how someone writes from their posts. Null with fewer than three posts of four words or more. */
 export function analyzeStyle(posts: Snapshot[]): StyleProfile | null {
   const texts = posts.map(writingOf).filter((t) => t.split(/\s+/).length >= 4);
   if (texts.length < 3) return null; // too little to say anything honest about their style

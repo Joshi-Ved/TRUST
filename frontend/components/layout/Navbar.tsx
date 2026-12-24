@@ -7,7 +7,7 @@ import { Check, Copy, Menu, X } from "lucide-react";
 import { Button, Notice } from "@/components/ui";
 import { TransferDialog } from "@/components/web3/TransferDialog";
 import { useWallet } from "@/components/web3/WalletProvider";
-import { CHAIN, IS_LOCAL_CHAIN } from "@/lib/chain";
+import { CHAIN, DEPLOYMENTS, IS_LOCAL_CHAIN } from "@/lib/chain";
 import { cn, formatUsdc, shortAddress } from "@/lib/utils";
 
 const NAV = [
@@ -18,11 +18,14 @@ const NAV = [
   { href: "/explorer", label: "Chain" },
 ];
 
+/** Site navigation and the account menu. */
 export function Navbar() {
   const path = usePathname();
   const [menu, setMenu] = useState(false);
   useEffect(() => setMenu(false), [path]);
-  const links = NAV.map(({ href, label }) => {
+  const { address } = useWallet();
+  const isArbiter = !!address && DEPLOYMENTS.some((d) => d.arbiter.toLowerCase() === address.toLowerCase());
+  const links = [...NAV, ...(isArbiter ? [{ href: "/arbiter", label: "Disputes" }] : [])].map(({ href, label }) => {
     const here = path === href || path.startsWith(`${href}/`);
     return (
       <Link key={href} href={href} aria-current={here ? "page" : undefined} className={cn("rounded px-3 py-2 font-medium hover:bg-panel/10", here ? "text-panel shadow-[inset_0_-3px_0_rgb(var(--flame))]" : "text-panel/75")}>

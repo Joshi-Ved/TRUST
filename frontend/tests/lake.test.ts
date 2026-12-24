@@ -50,7 +50,7 @@ test("queries cannot leave the sandbox", async () => {
     "attach 'x.db'",
     "drop table creators",
     "select * from read_csv('https://example.com/a.csv')",
-  ]) await assert.rejects(runQuery(ME, sql), undefined, sql);
+  ]) await assert.rejects(runQuery(ME, sql), Error, sql);
   assert.ok(!existsSync(path.join(DATA_DIR, "out.csv")));
 });
 

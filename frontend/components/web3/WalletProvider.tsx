@@ -28,6 +28,7 @@ interface WalletCtx {
 
 const Ctx = createContext<WalletCtx | null>(null);
 
+/** The signed-in wallet and what it can do. Only inside WalletProvider. */
 export function useWallet() {
   const c = useContext(Ctx);
   if (!c) throw new Error("useWallet must be used inside WalletProvider");
@@ -49,6 +50,7 @@ const remembered = {
   set: (id: string | undefined) => (id ? localStorage.setItem(TEST_KEY, id) : localStorage.removeItem(TEST_KEY)),
 };
 
+/** Holds the session, the balances and the sign-in dialog for the whole app. */
 export function WalletProvider({ children }: { children: ReactNode }) {
   const [address, setAddress] = useState<string | null>(null);
   const [ready, setReady] = useState(false);

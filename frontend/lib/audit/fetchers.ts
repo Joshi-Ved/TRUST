@@ -17,9 +17,13 @@ const HOSTS: Array<[RegExp, Platform]> = [
 ];
 
 // Simple in-memory rate limiter per domain
-const lastRequestTime: Record<string, number> = {};
+const nextRequestTime: Record<string, number> = {};
 const MIN_REQUEST_INTERVAL_MS = 500; // minimum 500ms between hits to same domain
 
+/** An answer that asking again will not change, such as a deleted post. */
+class PermanentError extends Error {}
+
+/** Parses a link and names its platform. Throws for anything that is not a supported social host. */
 export function parseTarget(raw: string): { url: URL; platform: Platform } {
   let url: URL;
   try {
@@ -41,14 +45,14 @@ async function guardedFetch(start: string, headers: Record<string, string>): Pro
   let url = new URL(start);
   if (url.protocol === "http:") url.protocol = "https:";
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (!crawlable(url)) throw new Error("The link leads outside the supported platforms");
+    if (!crawlable(url)) throw new PermanentError("The link leads outside the supported platforms");
     const res = await fetch(url, { headers, signal: AbortSignal.timeout(12000), redirect: "manual" });
     const next = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
     if (!next) return res;
     await res.body?.cancel();
     url = new URL(next, url);
   }
-  throw new Error("Too many redirects");
+  throw new PermanentError("Too many redirects");
 }
 
 async function readCapped(res: Response): Promise<string> {
@@ -62,21 +66,21 @@ async function readCapped(res: Response): Promise<string> {
     size += value.length;
     if (size > MAX_BYTES) {
       await reader.cancel();
-      throw new Error("The page is too large to read");
+      throw new PermanentError("The page is too large to read");
     }
     chunks.push(value);
   }
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** GET as text, spaced out per host. Retries timeouts, rate limits and server errors, never a definite "no". */
 export async function getTextWithRetry(url: string, headers: Record<string, string> = {}, maxRetries = 2): Promise<string> {
   const host = new URL(url).hostname;
+  // Reserve the slot before waiting, so callers that arrive together queue up instead of all firing at once.
   const now = Date.now();
-  const last = lastRequestTime[host] || 0;
-  if (now - last < MIN_REQUEST_INTERVAL_MS) {
-    await new Promise((r) => setTimeout(r, MIN_REQUEST_INTERVAL_MS - (now - last)));
-  }
-  lastRequestTime[host] = Date.now();
+  const at = Math.max(now, nextRequestTime[host] ?? 0);
+  nextRequestTime[host] = at + MIN_REQUEST_INTERVAL_MS;
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
 
   let lastError: any;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -87,16 +91,26 @@ export async function getTextWithRetry(url: string, headers: Record<string, stri
         await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
         continue;
       }
-      if (!res.ok) throw new Error(`${host} responded ${res.status}`);
+      if (!res.ok) throw new (res.status < 500 ? PermanentError : Error)(`${host} responded ${res.status}`);
       return await readCapped(res);
     } catch (err: any) {
       lastError = err;
+      if (err instanceof PermanentError) break;
       if (attempt < maxRetries) {
         await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
       }
     }
   }
   throw lastError || new Error(`Failed to fetch from ${host}`);
+}
+
+/** Parses an upstream answer. A proxy's HTML error page must not reach the user as a JavaScript syntax error. */
+export function parseUpstream(body: string, host: string): any {
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new Error(`${host} sent an unreadable answer. Try again in a minute.`);
+  }
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && isFinite(v) ? v : null);
@@ -109,7 +123,7 @@ async function crawlX(url: URL): Promise<Snapshot> {
   if (!m) throw new Error("Not a link to a specific post (expected x.com/<user>/status/<id>)");
   const [, user, id] = m;
   const body = await getTextWithRetry(`https://api.fxtwitter.com/${user}/status/${id}`);
-  const t = JSON.parse(body)?.tweet;
+  const t = parseUpstream(body, "api.fxtwitter.com")?.tweet;
   if (!t) throw new Error("Post not found (deleted, private or wrong link)");
   return {
     fetchedAt: Date.now(),
@@ -117,7 +131,7 @@ async function crawlX(url: URL): Promise<Snapshot> {
     source: "X public post data (via fxtwitter)",
     url: t.url || url.toString(),
     postId: String(t.id),
-    author: t.author?.screen_name ?? user,
+    author: t.author?.screen_name ?? null, // never the name in the link: whoever sent the link chose that
     authorFollowers: num(t.author?.followers),
     text: String(t.text ?? ""),
     postedAt: num(t.created_timestamp) ? t.created_timestamp * 1000 : null,
@@ -156,12 +170,15 @@ async function crawlYouTube(url: URL): Promise<Snapshot> {
   if (views === null) throw new Error("Video not found or unavailable");
   const likes = jsonStr(html, "likeCount");
   const publish = jsonStr(html, "publishDate");
-  let handle = jsonStr(html, "author");
-  try {
-    const o = JSON.parse(await getTextWithRetry(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${id}&format=json`));
-    const h = String(o.author_url || "").match(/@([\w.-]+)/);
-    handle = h ? h[1] : o.author_name || handle;
-  } catch {}
+  // Only the @handle identifies a channel. Display names are free text and anyone can copy one, so without a handle the
+  // author stays unknown, which is not enough for a payout. oEmbed refuses videos that do not allow embedding.
+  const handleIn = (v: unknown) => String(v ?? "").match(/youtube\.com\/@([\w.-]+)/)?.[1] ?? null;
+  let handle = handleIn(jsonStr(html, "ownerProfileUrl"));
+  if (!handle) {
+    try {
+      handle = handleIn(JSON.parse(await getTextWithRetry(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${id}&format=json`)).author_url);
+    } catch {}
+  }
   return {
     fetchedAt: Date.now(),
     platform: "youtube",
@@ -210,6 +227,7 @@ async function crawlGeneric(url: URL, platform: Platform): Promise<Snapshot> {
   };
 }
 
+/** Reads one public post now. Throws, with a message for the user, if it cannot be read. */
 export async function crawl(rawUrl: string): Promise<Snapshot> {
   const { url, platform } = parseTarget(rawUrl);
   if (platform === "x") return crawlX(url);

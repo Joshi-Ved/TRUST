@@ -18,6 +18,7 @@ export const recordPosts = (inf: Pick<InfluencerProfile, "platform" | "handle">,
     return { ...all, [keyOf(inf)]: latest };
   });
 
+/** A creator's posts as last scanned, newest first. Demo creators have generated ones. */
 export async function postsOf(inf: InfluencerProfile): Promise<Snapshot[]> {
   if (inf.demo) return demoPosts(inf, CAMPAIGN_HASHTAG);
   return (await readJson<Record<string, Snapshot[]>>(FILE, {}))[keyOf(inf)] ?? [];

@@ -37,6 +37,7 @@ async function replaceFile(tmp: string, target: string) {
   }
 }
 
+/** Reads, changes and saves one file. Updates of the same file run one after another. If `update` throws, nothing is saved. */
 export function updateJson<T>(name: string, fallback: T, update: (current: T) => T): Promise<T> {
   const run = (queues[name] ?? Promise.resolve()).then(async () => {
     const next = update(await readJson(name, fallback));

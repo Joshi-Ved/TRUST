@@ -39,6 +39,8 @@ export interface VerificationResult {
   checkedAt: number;
   passed: boolean;
   summary: string;
+  /** A post met every term, but its views look bought or faked. Only the arbiter can have it paid. */
+  held?: boolean;
   postsScanned: number;
   matchingPosts: number;
   bestPost?: { url: string; postId?: string | null; views: number | null; likes: number | null; postedAt: number | null };
@@ -46,6 +48,24 @@ export interface VerificationResult {
   reportHash?: string;
   /** True for the local demo creators, whose posts are generated rather than read from a platform. */
   simulated?: boolean;
+}
+
+/** Something a party or the arbiter said about a dispute. */
+export interface Statement {
+  by: "advertiser" | "creator" | "arbiter";
+  at: number;
+  text: string;
+}
+
+/** The latest dispute about an order. Opening, withdrawing and deciding happen on the chain; this is the app's record. */
+export interface Dispute {
+  openedBy: "advertiser" | "creator";
+  openedAt: number;
+  /** After this the arbiter is late: a payout signature counts again, and later a refund too. */
+  decideBy: number;
+  statements: Statement[];
+  /** How it ended: withdrawn, decided for a party, or closed by a party after the arbiter let the time run out. */
+  outcome?: "withdrawn" | "creator" | "advertiser" | "undecided";
 }
 
 export type OrderStatus =
@@ -56,7 +76,7 @@ export type OrderStatus =
   | { type: "ProofSubmitted"; liveUrl: string; platform: string; submittedAt: number }
   | { type: "Approved" }
   | { type: "Settled"; txHash?: string }
-  | { type: "Disputed"; reason: string; proof?: Extract<OrderStatus, { type: "ProofSubmitted" }> }
+  | { type: "Disputed"; previous: OrderStatus }
   | { type: "Refunded" };
 
 /** Who produced the release voucher: the ICP canister's threshold key, or the local dev wallet stand-in. */
@@ -72,11 +92,20 @@ export interface Order {
   createdAt: number;
   nonce: number;
   onChain?: boolean; // true when funded via a real TrustEscrow deposit
+  /** The TrustEscrow contract that holds the deposit. It never changes, also when the app moves to a newer version. */
+  escrow?: string;
+  /** Who decides a dispute, as fixed in the deposit. */
+  arbiter?: string;
   refundableAt?: number; // ms; from here the advertiser can take an unreleased deposit back
+  dispute?: Dispute;
   signature?: string; // settlement signature from the ICP canister (t-ECDSA)
   signedBy?: SignedBy;
   campaign?: CampaignTerms;
   verification?: VerificationResult;
+  /** Posts a payout signature was requested for. They stay taken even if signing seemed to fail: see lib/server/settlement. */
+  claimedPosts?: string[];
+  /** Posts whose views looked bought or faked when they were checked. Later readings do not clear them. */
+  heldPosts?: { post: string; reason: string }[];
 }
 
 export const CAMPAIGN_HASHTAG = "trust_bc";

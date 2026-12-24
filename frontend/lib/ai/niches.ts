@@ -105,6 +105,7 @@ export const NICHES: Niche[] = [
   },
 ];
 
+/** The niche with this id, or null. */
 export const nicheById = (id?: string | null) => NICHES.find((n) => n.id === id) ?? null;
 
 /** Picks the niche whose keywords appear most across the given texts. Null when nothing matches. */

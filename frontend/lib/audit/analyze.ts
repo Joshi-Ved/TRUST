@@ -7,6 +7,17 @@ const norm = (s: string) => s.toLowerCase().replace(/^[#@]/, "");
 export const hasHashtag = (text: string, tag: string) =>
   new RegExp(`#${norm(tag).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w])`, "i").test(text);
 
+const plain = (s: string) => s.normalize("NFKC").toLowerCase();
+
+/**
+ * True when `text` names the product as a whole word, in any case. A name of several words may also be written together or
+ * with dashes, as in #AcmeCloud. "Acme" is not found in "Acmeology".
+ */
+export function namesProduct(text: string, product: string): boolean {
+  const words = plain(product).split(/[\s_-]+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
+  return words.length > 0 && new RegExp(`(?<![\\p{L}\\p{N}])${words.join("[\\s_-]*")}(?![\\p{L}\\p{N}])`, "u").test(plain(text));
+}
+
 function requirementChecks(snap: Snapshot, req: AuditRequest): Check[] {
   const checks: Check[] = [];
   const text = snap.text.toLowerCase();
@@ -25,7 +36,7 @@ function requirementChecks(snap: Snapshot, req: AuditRequest): Check[] {
     checks.push({ id: `link:${l}`, label: `Link ${l}`, pass: ok, detail: ok ? "Found in the post" : "Not found in the post text" });
   }
   if (r.productName) {
-    const ok = text.includes(r.productName.toLowerCase());
+    const ok = namesProduct(snap.text, r.productName);
     checks.push({ id: "product", label: `Names "${r.productName}"`, pass: ok, detail: ok ? "Found in the post" : "Not found in the post text" });
   }
 
@@ -66,7 +77,7 @@ function requirementChecks(snap: Snapshot, req: AuditRequest): Check[] {
       detail:
         snap.views === null
           ? "Platform does not publish a view count for this post"
-          : `Public count ${snap.views.toLocaleString()} of ${req.targetViews.toLocaleString()} agreed views`,
+          : `Public count ${snap.views.toLocaleString("en-US")} of ${req.targetViews.toLocaleString("en-US")} agreed views`,
     });
   }
 
@@ -76,7 +87,7 @@ function requirementChecks(snap: Snapshot, req: AuditRequest): Check[] {
       id: "claim",
       label: "Claimed impressions match public count",
       pass: ok,
-      detail: `Claimed ${req.claimedViews.toLocaleString()}, public count ${snap.views.toLocaleString()}`,
+      detail: `Claimed ${req.claimedViews.toLocaleString("en-US")}, public count ${snap.views.toLocaleString("en-US")}`,
     });
   } else if (req.claimedViews) {
     checks.push({ id: "claim", label: "Claimed impressions match public count", pass: null, detail: "Platform does not publish a view count for this post" });
@@ -84,6 +95,13 @@ function requirementChecks(snap: Snapshot, req: AuditRequest): Check[] {
   return checks;
 }
 
+/** The signs that the views themselves were bought or faked. They stop a payout. LOW_REACH is about the followers. */
+export const viewWarnings = (flags: Flag[]): Flag[] => flags.filter((f) => f.severity !== "low" && f.code !== "LOW_REACH");
+
+/**
+ * Signs of bought or faked reach in one reading, and between all readings of the same post (`history` is oldest first).
+ * Every step is looked at, not only the last, or a second check right after a jump would find nothing.
+ */
 export function anomalyFlags(snap: Snapshot, history: Snapshot[]): Flag[] {
   const f: Flag[] = [];
   const { views, likes, reposts, replies, authorFollowers } = snap;
@@ -108,18 +126,21 @@ export function anomalyFlags(snap: Snapshot, history: Snapshot[]): Flag[] {
   }
 
   // Growth between crawls: bought views often arrive in bursts, and removed bots make counts fall.
-  const prev = history[history.length - 1];
-  if (prev && prev.views !== null && views !== null) {
-    const hours = (snap.fetchedAt - prev.fetchedAt) / 3_600_000;
-    if (views < prev.views * 0.95) {
-      f.push({ severity: "high", code: "COUNT_DROPPED", message: `View count fell from ${prev.views.toLocaleString()} to ${views.toLocaleString()}. The platform may have purged fake views.` });
-    } else if (hours <= 24 && views > Math.max(10_000, prev.views * 3)) {
-      f.push({ severity: "medium", code: "VIEW_SPIKE", message: `Views jumped ${prev.views.toLocaleString()} → ${views.toLocaleString()} in ${hours.toFixed(1)}h.` });
+  const growth = new Map<string, Flag>(); // the latest of each kind
+  const readings = [...history, snap].filter((s) => s.views !== null);
+  for (let i = 1; i < readings.length; i++) {
+    const [from, to] = [readings[i - 1].views!, readings[i].views!];
+    const hours = (readings[i].fetchedAt - readings[i - 1].fetchedAt) / 3_600_000;
+    if (to < from * 0.95) {
+      growth.set("COUNT_DROPPED", { severity: "high", code: "COUNT_DROPPED", message: `View count fell from ${from.toLocaleString("en-US")} to ${to.toLocaleString("en-US")}. The platform may have purged fake views.` });
+    } else if (hours <= 24 && to > Math.max(10_000, from * 3)) {
+      growth.set("VIEW_SPIKE", { severity: "medium", code: "VIEW_SPIKE", message: `Views jumped ${from.toLocaleString("en-US")} → ${to.toLocaleString("en-US")} in ${hours.toFixed(1)}h.` });
     }
   }
-  return f;
+  return [...f, ...growth.values()];
 }
 
+/** Checks one reading of a post against what was agreed. `snap` is null when the post could not be read. */
 export function buildReport(req: AuditRequest, snap: Snapshot | null, history: Snapshot[], error?: string): AuditReport {
   const base = { orderId: req.orderId, url: req.url, generatedAt: Date.now(), history, claimedViews: req.claimedViews };
 
@@ -138,7 +159,7 @@ export function buildReport(req: AuditRequest, snap: Snapshot | null, history: S
   const flags = anomalyFlags(snap, history);
 
   const failed = checks.filter((c) => c.pass === false);
-  const high = flags.filter((x) => x.severity === "high");
+  const suspicious = viewWarnings(flags);
   const hasMetrics = snap.views !== null;
 
   let score: number | null = null;
@@ -150,16 +171,17 @@ export function buildReport(req: AuditRequest, snap: Snapshot | null, history: S
 
   let verdict: Verdict;
   let summary: string;
-  if (failed.length || high.length) {
+  if (failed.length || suspicious.length) {
     verdict = "flagged";
-    summary = [...failed.map((c) => c.label), ...high.map((x) => x.code.toLowerCase().replace(/_/g, " "))].join("; ") + ".";
+    summary = [...failed.map((c) => c.label), ...suspicious.map((x) => x.code.toLowerCase().replace(/_/g, " "))].join("; ") + ".";
     summary = "Issues found: " + summary;
   } else if (!hasMetrics) {
     verdict = "partial";
     summary = "Content requirements checked. This platform does not publish impression counts, so reach could not be independently verified.";
   } else {
     verdict = "verified";
-    summary = `Public counters read directly from the platform: ${snap.views!.toLocaleString()} views. No manipulation signals detected.`;
+    const warnings = flags.length;
+    summary = `Public counters read directly from the platform: ${snap.views!.toLocaleString("en-US")} views. ${warnings ? `${warnings} warning sign${warnings > 1 ? "s" : ""} found, see below.` : "No manipulation signals detected."}`;
   }
 
   const body = { ...base, verdict, summary, snapshot: snap, checks, flags, authenticityScore: score };

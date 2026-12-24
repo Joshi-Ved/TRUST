@@ -121,7 +121,7 @@ async function loadLive(c: DuckDBConnection) {
 
   await loadRows(c, "events_raw",
     { event: "VARCHAR", order_id: "VARCHAR", advertiser: "VARCHAR", creator: "VARCHAR", amount_usdc: "DOUBLE", block_number: "BIGINT", tx_hash: "VARCHAR", at_ms: "BIGINT" },
-    events.map((e) => ({ event: e.type.replace("Escrow", "").toLowerCase(), order_id: e.orderId, advertiser: e.advertiser, creator: e.creator, amount_usdc: e.amountUsdc, block_number: e.blockNumber, tx_hash: e.txHash, at_ms: e.at })));
+    events.map((e) => ({ event: e.type.replace("Escrow", "").replace(/(?<=[a-z])(?=[A-Z])/, "_").toLowerCase(), order_id: e.orderId, advertiser: e.advertiser, creator: e.creator, amount_usdc: e.amountUsdc, block_number: e.blockNumber, tx_hash: e.txHash, at_ms: e.at })));
   await c.run("create table escrow_events as select * exclude (at_ms), epoch_ms(at_ms) as happened_at from events_raw");
   await c.run("drop table events_raw");
 }
@@ -191,6 +191,7 @@ async function read(c: DuckDBConnection, sql: string): Promise<QueryResult> {
 const plainError = (e: any) =>
   String(e?.message ?? "The query failed.").split(filePath(DATA_DIR)).join("(data)").split(DATA_DIR).join("(data)").slice(0, 600);
 
+/** Runs one SELECT over the tables `me` may read. Bad SQL and slow queries become HttpErrors. */
 export const runQuery = (me: string, sql: string) => openLake(me, (c) => read(c, sql));
 
 async function describe(c: DuckDBConnection, kinds: Map<string, LakeTable["kind"]>): Promise<LakeTable[]> {
@@ -203,6 +204,7 @@ async function describe(c: DuckDBConnection, kinds: Map<string, LakeTable["kind"
   return tables;
 }
 
+/** The tables `me` may read, with row counts and columns. */
 export const listTables = (me: string) => openLake(me, describe);
 
 /** Null share, range, distinct count and quartiles of every column. */
@@ -212,6 +214,7 @@ export const profileTable = (me: string, table: string) =>
     return read(c, `select column_name, column_type, min, max, approx_unique, avg, q50 as median, null_percentage from (summarize ${ident(table)})`);
   });
 
+/** Stores a CSV or Parquet file as a table only `me` can read. An existing table of that name is replaced. */
 export async function saveDataset(me: string, rawName: string, file: File): Promise<void> {
   const name = rawName.trim().toLowerCase().replace(/\.(csv|parquet)$/, "").replace(/[^a-z0-9_]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 40);
   if (!NAME.test(name)) throw new HttpError(400, "Name the dataset with letters, digits and underscores, starting with a letter.");
@@ -247,6 +250,7 @@ export async function saveDataset(me: string, rawName: string, file: File): Prom
   }
 }
 
+/** Deletes one of the datasets `me` uploaded. */
 export async function deleteDataset(me: string, name: string): Promise<void> {
   const file = path.join(ownerDir(me), `${name}.parquet`);
   if (!NAME.test(name) || !(await fs.stat(file).catch(() => null))) throw new HttpError(404, "No dataset with that name.");

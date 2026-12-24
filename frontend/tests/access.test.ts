@@ -40,11 +40,10 @@ test("orders move only along allowed steps, by the right party", () => {
   assert.throws(() => applyOrderAction(order("Settled"), { action: "accept" }, "creator"));
   assert.throws(() => applyOrderAction(order("Accepted"), { action: "toString" } as any, "creator"));
   for (const liveUrl of ["javascript:alert(1)", "http://127.0.0.1/x", "https://evil.test/status/1", ""]) {
-    assert.throws(() => applyOrderAction(order("Accepted"), { action: "submitProof", liveUrl }, "creator"), undefined, liveUrl);
+    assert.throws(() => applyOrderAction(order("Accepted"), { action: "submitProof", liveUrl }, "creator"), Error, liveUrl);
   }
   const posted = applyOrderAction(order("Accepted"), { action: "submitProof", liveUrl: "https://x.com/a/status/1" }, "creator", 5);
-  const disputed = applyOrderAction(posted, { action: "dispute", reason: "wrong link" }, "advertiser");
-  assert.deepEqual(applyOrderAction(disputed, { action: "withdrawDispute" }, "advertiser").status, posted.status);
+  for (const action of ["dispute", "withdrawDispute", "toString"]) assert.throws(() => applyOrderAction(posted, { action } as any, "advertiser"), /Unknown action/, "disputes follow the chain");
 });
 
 test("one post cannot pay two orders", () => {

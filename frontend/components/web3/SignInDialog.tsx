@@ -7,6 +7,7 @@ import type { DevAccount } from "@/lib/devAccounts";
 import { shortAddress } from "@/lib/utils";
 import { TEST_ACCOUNTS_AVAILABLE, useWallet } from "./WalletProvider";
 
+/** Sign-in with a browser wallet or, in development, a test account. */
 export function SignInDialog({ open, reason, onClose }: { open: boolean; reason: string | null; onClose: () => void }) {
   const { signIn } = useWallet();
   const [busy, setBusy] = useState<string | null>(null);

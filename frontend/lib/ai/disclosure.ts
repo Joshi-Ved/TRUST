@@ -11,6 +11,7 @@ export interface Disclosure {
   detail: string;
 }
 
+/** Whether a text says it is sponsored, clearly and near its start. `detail` explains the answer to the creator. */
 export function checkDisclosure(text: string): Disclosure {
   const at = text.search(CLEAR);
   if (at < 0) {

@@ -14,7 +14,7 @@ interface Signer {
 
 const TABS = ["Vaults", "Events", "Transactions", "Blocks"] as const;
 const usd = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
-const EVENT = { EscrowFunded: "Locked", EscrowReleased: "Paid out", EscrowRefunded: "Refunded" };
+const EVENT = { EscrowFunded: "Locked", EscrowReleased: "Paid out", EscrowRefunded: "Refunded", DisputeOpened: "Disputed", DisputeWithdrawn: "Dispute withdrawn", DisputeResolved: "Dispute decided" };
 
 export default function ExplorerPage() {
   const [data, setData] = useState<Overview | null>(null);
@@ -39,7 +39,7 @@ export default function ExplorerPage() {
         <>
           <Panel className="grid grid-cols-2 gap-5 p-5 lg:grid-cols-4">
             <Stat label="Held by the contract" value={usd(data.contracts.escrowUsdcBalance)} />
-            <Stat label="Open vaults" value={data.vaults.filter((v) => v.status === "Funded").length} />
+            <Stat label="Open vaults" value={data.vaults.filter((v) => ["Funded", "Disputed"].includes(v.status)).length} />
             <Stat label="Latest block" value={data.network.latestBlock.toLocaleString("en-US")} note={data.network.name} />
             <Stat label="Payouts signed by" value={signer ? (signer.signer === "icp-canister" ? "ICP canister" : "Development key") : "Unknown"} note={signer?.signer === "dev-wallet" ? "Configure the canister to change this" : undefined} />
           </Panel>

@@ -11,6 +11,7 @@ const VERDICT: Record<Verdict, { label: string; tone: Tone }> = {
 };
 const TEXT: Record<Tone, string> = { good: "text-good", warn: "text-warn", bad: "text-bad", info: "text-ink" };
 
+/** One audit: verdict, counts, checks and warning signs. `compact` leaves out the text of the post. */
 export function AuditReport({ report, compact }: { report: Report; compact?: boolean }) {
   const v = VERDICT[report.verdict];
   const s = report.snapshot;

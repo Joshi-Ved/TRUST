@@ -2,18 +2,35 @@ import { BrowserProvider, Contract, JsonRpcProvider, JsonRpcSigner, Signer, Wall
 import { api } from "./api";
 import { ERC20_ABI, TRUST_ESCROW_ABI } from "./contracts";
 import deployment from "./deployment.json";
+import type { Order } from "./icp-agent";
 
 export type AnySigner = JsonRpcSigner | Wallet | Signer;
 
-export const CHAIN = deployment as {
-  network: string;
-  chainId: number;
+/** One version of the escrow contract and the addresses it was set up with. */
+export interface Deployment {
+  version: number;
   escrow: string;
   usdc: string;
   icpSigner: string;
-  deployer: string;
+  arbiter: string;
   deploymentBlock?: number;
-};
+}
+
+/** The chain, and the contract that new orders are made with. */
+export const CHAIN = deployment as Deployment & { network: string; chainId: number; deployer: string; previous?: Deployment[] };
+
+/** Every contract that orders may belong to, the current one first. */
+export const DEPLOYMENTS: Deployment[] = [CHAIN, ...(CHAIN.previous ?? [])];
+
+/**
+ * The contract an order was made with. An agreement keeps its contract until it is paid or refunded; a newer version only
+ * ever applies to new agreements.
+ */
+export function deploymentOf(order: Pick<Order, "escrow">): Deployment {
+  const found = order.escrow ? DEPLOYMENTS.find((d) => d.escrow.toLowerCase() === order.escrow!.toLowerCase()) : CHAIN;
+  if (!found) throw new Error(`This order belongs to the contract ${order.escrow}, which this app no longer knows.`);
+  return found;
+}
 
 export const IS_LOCAL_CHAIN = CHAIN.chainId === 31337;
 
@@ -36,13 +53,17 @@ export const browserProvider = () =>
 export const EXPLORER_URL = CHAIN.chainId === 11155111 ? "https://sepolia.etherscan.io" : null;
 
 export const ONE_DAY = 86_400;
+/** TrustEscrow.CLAIM_GRACE: days after the delivery deadline in which only the creator can act. */
+export const CLAIM_GRACE_DAYS = 3;
+/** TrustEscrow.ARBITRATION_PERIOD: days the arbiter has to decide. */
+export const ARBITRATION_DAYS = 14;
 
 /** Matches the ICP canister's right-padded utf8 -> bytes32 conversion (max 31 chars). */
 export const toOrderIdBytes32 = (orderId: string) => encodeBytes32String(orderId);
 
 // EIP-6963: wallets announce themselves so we can pick MetaMask even when another
 // extension (Phantom, Coinbase, Brave...) has hijacked window.ethereum.
-let announced: any[] = [];
+const announced: any[] = [];
 if (typeof window !== "undefined") {
   window.addEventListener("eip6963:announceProvider", (e: any) => {
     if (e?.detail?.provider && !announced.some((d) => d.info?.uuid === e.detail.info?.uuid)) announced.push(e.detail);
@@ -50,6 +71,7 @@ if (typeof window !== "undefined") {
   window.dispatchEvent(new Event("eip6963:requestProvider"));
 }
 
+/** The browser wallet to use, MetaMask first. Throws, with a message for the user, if there is none. */
 export function getEthereum(): any {
   if (typeof window === "undefined") throw new Error("Wallet is only available in the browser");
   const metamask = announced.find((d) => d.info?.rdns === "io.metamask");
@@ -73,6 +95,7 @@ async function localNodeReachable(): Promise<boolean> {
   }
 }
 
+/** Moves the wallet to the app's network, adding the network first if the wallet does not know it. */
 export async function ensureChain(eth: any) {
   if ((await eth.request({ method: "eth_chainId" })) === hexChainId) return;
   if (IS_LOCAL_CHAIN && !(await localNodeReachable())) {
@@ -88,6 +111,7 @@ export async function ensureChain(eth: any) {
   }
 }
 
+/** Asks the person to connect a wallet and returns its signer on the app's network. */
 export async function connectWallet(): Promise<JsonRpcSigner> {
   const eth = getEthereum();
   await eth.request({ method: "eth_requestAccounts" });
@@ -110,9 +134,11 @@ export async function readySigner(signer: AnySigner): Promise<AnySigner> {
   return new BrowserProvider(eth).getSigner(await signer.getAddress());
 }
 
-const escrowOf = (s: AnySigner) => new Contract(CHAIN.escrow, TRUST_ESCROW_ABI, s as any);
+type OrderRef = Pick<Order, "orderId" | "escrow">;
+const escrowOf = (s: AnySigner, order: Pick<Order, "escrow"> = {}) => new Contract(deploymentOf(order).escrow, TRUST_ESCROW_ABI, s as any);
 const usdcOf = (s: AnySigner) => new Contract(CHAIN.usdc, ERC20_ABI, s as any);
 
+/** "1.5" -> 1500000n. Throws on text that is not a number or has more than six decimals. */
 export const toRawUsdc = (amount: string) => parseUnits(amount, 6);
 
 const TEST_USDC_TARGET = BigInt(10_000) * BigInt(1_000_000);
@@ -136,10 +162,12 @@ export async function requestTestFunds(signer: AnySigner): Promise<void> {
   await api("/api/dev/faucet", { method: "POST", body: { address } });
 }
 
+/** USDC balance in the token's smallest unit. */
 export async function getUsdcBalance(address: string): Promise<bigint> {
   return new Contract(CHAIN.usdc, ERC20_ABI, browserProvider()).balanceOf(address);
 }
 
+/** Lets the escrow take `raw` USDC. Returns the transaction hash, or "" if it was already allowed to. */
 export async function approveUsdc(signer: AnySigner, raw: bigint): Promise<string> {
   const owner = await signer.getAddress();
   const current: bigint = await usdcOf(signer).allowance(owner, CHAIN.escrow);
@@ -150,6 +178,7 @@ export async function approveUsdc(signer: AnySigner, raw: bigint): Promise<strin
   return tx.hash;
 }
 
+/** Locks `raw` USDC for a creator and waits until it is mined. Returns the transaction hash. */
 export async function depositToEscrow(
   signer: AnySigner,
   orderId: string,
@@ -163,25 +192,50 @@ export async function depositToEscrow(
   return tx.hash;
 }
 
-export async function releaseWithProof(signer: AnySigner, orderId: string, nonce: number | bigint, signature: string): Promise<string> {
+/** Collects a payout with the signature issued for the order. Returns the transaction hash. */
+export async function releaseWithProof(signer: AnySigner, order: OrderRef, nonce: number | bigint, signature: string): Promise<string> {
   if (!isHexString(signature, 65)) throw new Error("Malformed settlement signature");
-  const tx = await escrowOf(signer).releasePayoutWithIcpProof(toOrderIdBytes32(orderId), nonce, signature);
+  const tx = await escrowOf(signer, order).releasePayoutWithIcpProof(toOrderIdBytes32(order.orderId), nonce, signature);
   await tx.wait();
   return tx.hash;
 }
 
-export async function claimRefund(signer: AnySigner, orderId: string): Promise<string> {
-  const tx = await escrowOf(signer).claimRefundAfterTimeout(toOrderIdBytes32(orderId));
+/** Hands an order to the arbiter. Either party can, once, until a refund is possible. Returns the transaction hash. */
+export async function openDispute(signer: AnySigner, order: OrderRef): Promise<string> {
+  const tx = await escrowOf(signer, order).openDispute(toOrderIdBytes32(order.orderId));
   await tx.wait();
   return tx.hash;
 }
 
+/** Takes a dispute back. Only the wallet that opened it can. Returns the transaction hash. */
+export async function withdrawDispute(signer: AnySigner, order: OrderRef): Promise<string> {
+  const tx = await escrowOf(signer, order).withdrawDispute(toOrderIdBytes32(order.orderId));
+  await tx.wait();
+  return tx.hash;
+}
+
+/** Decides a dispute: all the money to the creator, or back to the advertiser. Only the arbiter's wallet can. Final. */
+export async function resolveDispute(signer: AnySigner, order: OrderRef, payCreator: boolean): Promise<string> {
+  const tx = await escrowOf(signer, order).resolveDispute(toOrderIdBytes32(order.orderId), payCreator);
+  await tx.wait();
+  return tx.hash;
+}
+
+/** Takes an unpaid deposit back once its refund date is reached. Only the advertiser's wallet can. Returns the transaction hash. */
+export async function claimRefund(signer: AnySigner, order: OrderRef): Promise<string> {
+  const tx = await escrowOf(signer, order).claimRefundAfterTimeout(toOrderIdBytes32(order.orderId));
+  await tx.wait();
+  return tx.hash;
+}
+
+/** Sends USDC and waits until it is mined. Returns the transaction hash. */
 export async function transferUsdc(signer: AnySigner, to: string, raw: bigint): Promise<string> {
   const tx = await usdcOf(signer).transfer(to, raw);
   await tx.wait();
   return tx.hash;
 }
 
+/** Sends ETH and waits until it is mined. Returns the transaction hash. */
 export async function transferEth(signer: AnySigner, to: string, amountWei: bigint): Promise<string> {
   const tx = await (signer as any).sendTransaction({ to, value: amountWei });
   await tx.wait();

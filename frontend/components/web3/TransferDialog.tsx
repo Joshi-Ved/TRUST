@@ -9,6 +9,7 @@ import { useInfluencers } from "@/lib/influencers";
 import { shortAddress } from "@/lib/utils";
 import { useWallet } from "./WalletProvider";
 
+/** Sends USDC or ETH to a saved, listed or typed address. */
 export function TransferDialog({ open, onClose, to = "" }: { open: boolean; onClose: () => void; to?: string }) {
   const { getSigner, usdcBalance, ethBalance, refreshBalance } = useWallet();
   const { influencers } = useInfluencers();

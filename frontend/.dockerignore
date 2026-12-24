@@ -1,0 +1,9 @@
+node_modules
+.next
+.data
+.env*
+coverage*
+tests
+**/*.test.ts
+*.tsbuildinfo
+AGENTS.md

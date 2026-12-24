@@ -1,0 +1,4 @@
+# dfx runs cargo from this folder, so the workspace has to start here.
+[workspace]
+members = ["src/trust_order_engine"]
+resolver = "2"

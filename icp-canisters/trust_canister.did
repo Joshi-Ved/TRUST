@@ -21,6 +21,7 @@ type Order = record {
   status : OrderStatus;
   created_at : nat64;
   nonce : nat64;
+  escrow_address : opt text;
 };
 
 type CreateOrderArgs = record {
@@ -29,6 +30,7 @@ type CreateOrderArgs = record {
   advertiser_address : text;
   influencer_address : text;
   amount_usdc_raw : nat64;
+  escrow_address : opt text;
 };
 
 type SubmitProofArgs = record {

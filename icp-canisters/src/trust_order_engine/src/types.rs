@@ -22,6 +22,9 @@ pub struct Order {
     pub status: OrderStatus,
     pub created_at: u64,
     pub nonce: u64,
+    /// TrustEscrow contract that holds the deposit, in lower case. The order stays with it when a newer contract is
+    /// configured. None in orders stored before there could be more than one: they belong to the oldest known contract.
+    pub escrow_address: Option<String>,
 }
 
 #[derive(Clone, Debug, CandidType, Serialize, Deserialize)]
@@ -31,6 +34,8 @@ pub struct CreateOrderArgs {
     pub advertiser_address: String,
     pub influencer_address: String,
     pub amount_usdc_raw: u64,
+    /// Which of the configured contracts holds the deposit. None: the current one.
+    pub escrow_address: Option<String>,
 }
 
 #[derive(Clone, Debug, CandidType, Serialize, Deserialize)]

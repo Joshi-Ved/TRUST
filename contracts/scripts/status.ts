@@ -27,6 +27,7 @@ async function main() {
   console.log(`\n🏦 TrustEscrow Contract: ${deployment.escrow}`);
   console.log(`   Locked USDC in Escrow: ${ethers.formatUnits(escrowBalance, 6)} USDC`);
   console.log(`   Trusted ICP Signer:    ${deployment.icpSigner}`);
+  console.log(`   Arbiter:               ${deployment.arbiter}`);
 
   console.log(`\n💵 MockUSDC Contract:   ${deployment.usdc}`);
 

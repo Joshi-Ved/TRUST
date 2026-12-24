@@ -7,11 +7,11 @@ const AMOUNT = 1_500n * 1_000_000n;
 const orderId = ethers.encodeBytes32String("ord_test_0001");
 
 async function setup() {
-  const [deployer, advertiser, influencer, stranger, newSigner] = await ethers.getSigners();
+  const [deployer, advertiser, influencer, stranger, newSigner, arbiter] = await ethers.getSigners();
   const icp = ethers.Wallet.createRandom(); // stands in for the canister's t-ECDSA key
 
   const usdc = await (await ethers.getContractFactory("MockUSDC")).deploy();
-  const escrow = await (await ethers.getContractFactory("TrustEscrow")).deploy(await usdc.getAddress(), icp.address);
+  const escrow = await (await ethers.getContractFactory("TrustEscrow")).deploy(await usdc.getAddress(), icp.address, arbiter.address);
 
   await usdc.mint(advertiser.address, AMOUNT * 10n);
   await usdc.connect(advertiser).approve(await escrow.getAddress(), ethers.MaxUint256);
@@ -96,12 +96,14 @@ describe("TrustEscrow", () => {
     await expect(escrow.releasePayoutWithIcpProof(id2, 42n, sig2)).to.emit(escrow, "EscrowReleased");
   });
 
-  it("refunds the advertiser only after timeout", async () => {
+  it("refunds the advertiser only after the timeout and the time to collect", async () => {
     const { advertiser, influencer, stranger, usdc, escrow } = await setup();
     const before = await usdc.balanceOf(advertiser.address);
     await escrow.connect(advertiser).depositFunds(orderId, influencer.address, AMOUNT, 7 * DAY);
     await expect(escrow.connect(advertiser).claimRefundAfterTimeout(orderId)).to.be.revertedWith("TrustEscrow: refund lock timer has not expired");
     await time.increase(7 * DAY + 1);
+    await expect(escrow.connect(advertiser).claimRefundAfterTimeout(orderId)).to.be.revertedWith("TrustEscrow: refund lock timer has not expired");
+    await time.increase(3 * DAY);
     await expect(escrow.connect(stranger).claimRefundAfterTimeout(orderId)).to.be.revertedWith("TrustEscrow: only advertiser can claim timeout refund");
     await expect(escrow.connect(advertiser).claimRefundAfterTimeout(orderId)).to.emit(escrow, "EscrowRefunded");
     expect(await usdc.balanceOf(advertiser.address)).to.equal(before);

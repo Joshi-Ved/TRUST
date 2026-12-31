@@ -142,7 +142,7 @@ jobs:
       - run: rustup component add llvm-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { workspaces: icp-canisters }
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with: { tool: cargo-llvm-cov }
       # lib.rs holds the endpoints, which only run inside a canister. Every rule they apply is in the files measured here.
       - run: cargo llvm-cov --locked --ignore-filename-regex '(lib|types)\.rs$' --fail-under-lines 80 --lcov --output-path lcov.info
